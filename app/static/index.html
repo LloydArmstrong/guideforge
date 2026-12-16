@@ -600,11 +600,12 @@ function renderSync(s) {
   const standing = st.built_at ? `Players ${phase === "failed" ? "still get" : "keep"} the edition published ${when(st.built_at)}` : "";
   if (phase === "running") $("#syncSub").textContent = standing ? `${standing} until this one is out.` : "Players get the first edition when this finishes.";
   else if (phase === "done") {
-    const moved = st.renamed_guide_ids ?? [];  // guide channels the supplier renamed, which their channels followed
+    // guide channels the supplier renamed, which their channels followed: all counted, the first few named
+    const moved = st.renamed_guide_ids ?? [], count = st.renamed_guide_count ?? moved.length, more = count - moved.length;
     $("#syncSub").replaceChildren([when(st.built_at), `${num(st.channels)} channels`, `${num(st.guide_channels)} with guide data`,
       `${num(st.programmes)} programmes`, st.output_bytes == null ? null : mb(st.output_bytes)].filter(Boolean).join(" · "),
-      ...(moved.length ? [el("br"), `Followed ${moved.length === 1 ? "a renamed guide ID" : `${num(moved.length)} renamed guide IDs`}: `
-        + moved.map(([was, now]) => `${was} → ${now}`).join(", ") + "."] : []));
+      ...(count ? [el("br"), `Followed ${count === 1 ? "a renamed guide ID" : `${num(count)} renamed guide IDs`}: `
+        + moved.map(([was, now]) => `${was} → ${now}`).join(", ") + (more ? ` and ${num(more)} more.` : ".")] : []));
   }
   else $("#syncSub").replaceChildren(el("span", {className: "stop", textContent: sentence(st.error.replace(/^sync failed: /, "")) + "."}), standing && ` ${standing}.`,
     ...(/^sync failed/.test(st.error) && !/R2/.test(st.error) ? [" ", el("a", {href: "#source", textContent: "Check your details under Source", onclick: () => dlg.close()}), "."] : []));

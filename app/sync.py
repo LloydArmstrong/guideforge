@@ -84,10 +84,11 @@ def _refresh(login, playlist_url, guide_url):
         if not guide:  # an error page or empty file must not replace a good cache
             raise ValueError("the guide address returned no <channel> elements, is it XMLTV?")
         tmp.replace(db.UPSTREAM)
-        followed = db.set_epg_channels(guide)
-        for was, now in followed.items():
+        followed = sorted(db.set_epg_channels(guide).items())
+        for was, now in followed:
             log.info("guide channel %s is now %s; its channels follow it", was, now)
-        _status(upstream_bytes=size, renamed_guide_ids=sorted(followed.items()))
+        # the editor polls the status every second: name a few moves, count them all
+        _status(upstream_bytes=size, renamed_guide_ids=followed[:20], renamed_guide_count=len(followed))
     if login:
         _step("reading your channels from the provider")
         entries = list(xtream.read_channels(*login))

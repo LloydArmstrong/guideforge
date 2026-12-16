@@ -56,8 +56,11 @@ Every other channel is left alone.
 3. the ID with quality tags also removed (`BBC.One.HD.uk` becomes `bbconeuk`)
 4. the display name with quality tags also removed
 
-For each vanished old entry, take the first key whose value matches exactly one new entry. If no key gives
-a single match, nothing changes.
+For each vanished old entry, take the first key whose value matches exactly one **successor**. A successor
+is a new entry whose ID was not in the old list, because a rename means one ID goes and another appears. A
+channel missing for a day is therefore never moved to a sibling that was there all along: for example,
+BBC One London is never moved to BBC One Scotland when both are just called "BBC One". If no key gives a
+single match, nothing changes.
 
 Digits are kept, so `+1` and other timeshift channels never collapse into the main channel:
 "BBC One +1" becomes `bbcone1`.
@@ -65,9 +68,14 @@ Digits are kept, so `+1` and other timeshift channels never collapse into the ma
 **Applying it.** Matching channels get `tvg = <new id>`. That is the same override the operator would set
 by hand, so the editor shows it as edited, with the upstream value in its tooltip.
 
-**Showing it.** `db.set_epg_channels` returns the old → new pairs. The sync saves them in its status, and
-the sync dialog's finished line reports them, for example "Followed 2 renamed guide channels". Each pair is
-listed so the operator can check them. Each pair is also logged.
+**Showing it.** `db.set_epg_channels` returns the old → new pairs. The sync saves the count, and the first
+20 pairs, in its status. The editor polls that status every second, so a renamed ID scheme with thousands of
+moves must not travel with it. The sync dialog's finished line reports them, for example "Followed 3
+renamed guide IDs: a → b, … and 1 more." Each pair is also logged.
+
+**Scale.** The channels are read once per sync and updated by primary key, so a supplier renaming its whole
+ID scheme (tens of thousands of IDs) stays fast. One UPDATE per rename would scan every channel once per
+rename, which took 45 s for 20,000 channels on a fast machine.
 
 **Check.** One test runs two syncs: first an old guide, then a new guide with a renamed ID and name. It
 asserts that the channel follows the rename. It also asserts that a case with two equally good candidates

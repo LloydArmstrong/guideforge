@@ -233,15 +233,16 @@ def _keys(channel_id, name):
 def renamed(old, new):
     """{old id: new id} for each guide channel in `old` gone from `new` with exactly one clear successor.
 
-    old and new are (id, display name) pairs. The first key that points at a single new channel
-    decides; a channel that no key settles is left alone rather than guessed at.
+    old and new are (id, display name) pairs. A successor is a channel new to `new`: one missing for
+    a day is not renamed into a sibling that was there all along. The first key that points at a
+    single successor decides; a channel that no key settles is left alone rather than guessed at.
     """
     # ponytail: names and ids only; a full rebrand ("Dave" -> "U&Dave") stays unmatched.
     # Comparing programme schedules would catch those, at the cost of rereading the old guide.
-    present = {i.lower() for i, _ in new}
+    present, known = ({i.lower() for i, _ in chans} for chans in (new, old))
     index = [defaultdict(set) for _ in range(4)]
     for i, name in new:
-        for n, key in enumerate(_keys(i, name)):
+        for n, key in enumerate(_keys(i, name) if i.lower() not in known else ()):
             index[n][key].add(i)
     moves = {}
     for i, name in old:
@@ -265,11 +266,12 @@ def set_epg_channels(chans):
         moves = renamed(old, [(c["id"], c["name"]) for c in chans])
         con.execute("DELETE FROM epg_channels")
         con.executemany("INSERT OR REPLACE INTO epg_channels VALUES (:id, :name, :xml)", chans)
-        return {
-            was: now for was, now in moves.items()
-            if con.execute("UPDATE channels SET tvg = ? WHERE url IS NOT NULL AND lower(COALESCE(tvg, up_tvg)) = lower(?)",
-                           (now, was)).rowcount
-        }
+        by_lower = {was.lower(): was for was in moves}  # channels may spell an id in any case
+        hits = [(cid, by_lower[tvg.lower()]) for cid, tvg in con.execute(
+            "SELECT id, COALESCE(tvg, up_tvg) FROM channels WHERE url IS NOT NULL AND COALESCE(tvg, up_tvg) IS NOT NULL")
+            if tvg.lower() in by_lower]  # one pass over the channels, however many ids were renamed
+        con.executemany("UPDATE channels SET tvg = ? WHERE id = ?", [(moves[was], cid) for cid, was in hits])
+        return {was: moves[was] for _, was in hits}
 
 
 def epg_channels():
