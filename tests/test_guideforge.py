@@ -59,11 +59,16 @@ def url(name):
     return f"http://127.0.0.1:{server.server_port}/{name}"
 
 
-def upstream(*ids):
-    """Publish a gzipped guide with two programmes per channel; returns its URL."""
+def upstream(*chans):
+    """Publish a gzipped guide with two programmes per channel; returns its URL.
+
+    A channel is an id, named after itself in capitals, or an (id, display name) pair.
+    """
+    named = [c if isinstance(c, tuple) else (c, c.upper()) for c in chans]
+    ids = [i for i, _ in named]
     chans = "".join(
-        f'<channel id="{i}"><display-name>{i.upper()}</display-name><icon src="http://logo/{i}.png"/></channel>\n'
-        for i in ids
+        f'<channel id="{i}"><display-name>{name}</display-name><icon src="http://logo/{i}.png"/></channel>\n'
+        for i, name in named
     )
     progs = "".join(
         f'<programme start="2026010{n}0000 +0000" channel="{i}"><title>Show {n} &amp; more</title></programme>\n'
@@ -372,6 +377,45 @@ def test_viewer_login():
         aside.rename(published)
 
 
+def test_guide_renames():
+    assert db.renamed([("BBCOne.uk", "BBC One")], [("BBC.One.uk", "BBC One"), ("BBC.Two.uk", "BBC Two")]) == {
+        "BBCOne.uk": "BBC.One.uk"}
+    assert db.renamed([("a.uk", "")], [("b.uk", ""), ("c.uk", "")]) == {}  # no name is no evidence
+    # a channel missing for a day is not renamed into a sibling that was there all along
+    assert db.renamed([("lon.uk", "BBC One"), ("sco.uk", "BBC One")], [("sco.uk", "BBC One")]) == {}
+
+    db.put("upstream_url", upstream(("d.fr", "France 2"), ("zz.uk", "Mystery"), ("c.us", "CNN")))
+    sync.sync()
+    # the supplier renames its channels: ids and display names both change
+    db.put("upstream_url", upstream(("France2.HD.fr", "France 2 HD"), ("d1.fr", "France 2 +1"),
+                                    ("zz1.uk", "Mystery HD"), ("zz2.uk", "Mystery FHD"), ("C.US", "CNN")))
+    sync.sync()
+    assert db.get("status")["error"] is None, db.get("status")
+    rows = {c["id"]: c for c in db.channels()}
+    assert rows["101"]["tvg"] == "France2.HD.fr"  # followed, and not to its +1
+    assert rows["102"]["tvg"] == "zz.uk"  # two equally good successors: left for the operator
+    assert rows["103"]["tvg"] is None  # only the case changed, which already matches
+    assert db.get("status")["renamed_guide_ids"] == [["d.fr", "France2.HD.fr"]]
+    assert db.get("status")["renamed_guide_count"] == 1
+
+    # a supplier that renames its whole id scheme: every channel follows, quickly, and the status the
+    # editor polls every second names only a few of the moves
+    n = 20000
+    guide = [(f"Chan{i}.uk", f"Channel {i}") for i in range(n)]
+    db.put("upstream_url", upstream(*guide))
+    sync.sync()
+    db.import_channels([{"id": f"s{i}", "grp": "Big", "url": f"http://x/{i}", "extra": None, "up_name": name,
+                         "up_icon": None, "up_lcn": None, "up_tvg": i} for i, name in guide], playlist=True)
+    db.put("upstream_url", upstream(*[(f"Chan.{i}.HD.uk", f"Channel {i} HD") for i in range(n)]))
+    started = time.monotonic()
+    sync.sync()
+    assert time.monotonic() - started < 10, "following renames must not scan every channel once per rename"
+    status = db.get("status")
+    assert status["error"] is None and status["renamed_guide_count"] == n
+    assert len(status["renamed_guide_ids"]) == 20 and ["Chan0.uk", "Chan.0.HD.uk"] in status["renamed_guide_ids"]
+    assert {c["tvg"] for c in db.channels() if c["grp"] == "Big"} == {f"Chan.{i}.HD.uk" for i in range(n)}
+
+
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 0), partial(Provider, directory=WWW))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -380,4 +424,5 @@ if __name__ == "__main__":
     test_xtream()
     test_serving()
     test_viewer_login()
+    test_guide_renames()
     print("ok")

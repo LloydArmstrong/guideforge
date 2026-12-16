@@ -1,8 +1,10 @@
 """SQLite persistence: channel layout, groups, guide channels, settings and access tokens."""
 import json
 import os
+import re
 import secrets
 import sqlite3
+from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -216,10 +218,60 @@ def rename_group(old, new):
 
 # --- upstream guide channels ----------------------------------------------
 
+_QUALITY = {"hd", "fhd", "uhd", "sd", "4k", "hevc"}
+
+
+def _keys(channel_id, name):
+    """Ways to recognise a guide channel, strictest first: id, name, then both without quality tags.
+
+    Case and punctuation never count. Digits do, so "BBC One +1" never passes for "BBC One".
+    """
+    words = [re.findall(r"[a-z0-9]+", text.lower()) for text in (channel_id, name or "")]
+    return ["".join(w) for w in words] + ["".join(t for t in w if t not in _QUALITY) for w in words]
+
+
+def renamed(old, new):
+    """{old id: new id} for each guide channel in `old` gone from `new` with exactly one clear successor.
+
+    old and new are (id, display name) pairs. A successor is a channel new to `new`: one missing for
+    a day is not renamed into a sibling that was there all along. The first key that points at a
+    single successor decides; a channel that no key settles is left alone rather than guessed at.
+    """
+    # ponytail: names and ids only; a full rebrand ("Dave" -> "U&Dave") stays unmatched.
+    # Comparing programme schedules would catch those, at the cost of rereading the old guide.
+    present, known = ({i.lower() for i, _ in chans} for chans in (new, old))
+    index = [defaultdict(set) for _ in range(4)]
+    for i, name in new:
+        for n, key in enumerate(_keys(i, name) if i.lower() not in known else ()):
+            index[n][key].add(i)
+    moves = {}
+    for i, name in old:
+        if i.lower() in present:
+            continue
+        for n, key in enumerate(_keys(i, name)):
+            found = index[n].get(key, ()) if key else ()
+            if len(found) == 1:
+                moves[i] = next(iter(found))
+                break
+    return moves
+
+
 def set_epg_channels(chans):
+    """Replace the guide's channels, moving each stream that pointed at a renamed one to its new id.
+
+    Returns {old id: new id} for the renames that moved at least one channel.
+    """
     with connect() as con:
+        old = con.execute("SELECT id, name FROM epg_channels").fetchall()
+        moves = renamed(old, [(c["id"], c["name"]) for c in chans])
         con.execute("DELETE FROM epg_channels")
         con.executemany("INSERT OR REPLACE INTO epg_channels VALUES (:id, :name, :xml)", chans)
+        by_lower = {was.lower(): was for was in moves}  # channels may spell an id in any case
+        hits = [(cid, by_lower[tvg.lower()]) for cid, tvg in con.execute(
+            "SELECT id, COALESCE(tvg, up_tvg) FROM channels WHERE url IS NOT NULL AND COALESCE(tvg, up_tvg) IS NOT NULL")
+            if tvg.lower() in by_lower]  # one pass over the channels, however many ids were renamed
+        con.executemany("UPDATE channels SET tvg = ? WHERE id = ?", [(moves[was], cid) for cid, was in hits])
+        return {was: moves[was] for _, was in hits}
 
 
 def epg_channels():
