@@ -340,6 +340,9 @@
           <div><dt>Last error</dt><dd id="lastError"></dd></div>
           <div><dt>Version</dt><dd id="version"></dd></div>
         </dl>
+        <h3 class="head" style="margin-top:24px">Guide matches</h3>
+        <p class="note" style="margin-bottom:12px">Clears the guide ID on every channel, so each one uses the ID your provider gives it, then syncs. Names, numbers, logos, groups, order and on/off stay as you set them.</p>
+        <button id="resetGuide" class="btn danger" type="button">Reset guide matches</button>
       </div>
     </div>
   </section>
@@ -628,6 +631,14 @@ function startSync() {
   if (!running) api("POST", "/sync").then(() => { if (follow) follow.posted = performance.now(); }, e => { dlg.close(); fail(e); }).then(poll);
 }
 $("#syncBtn").onclick = startSync;
+// Every channel back on the guide ID its provider gives it, then a fresh sync. The rest of the line-up stays.
+$("#resetGuide").onclick = () => {
+  if (!loaded) return fail(new Error("The line-up is still loading. Try again in a moment."));
+  const ids = [...members.values()].flat().filter(c => c.tvg != null).map(c => c.id);
+  if (ids.length && !confirm(`Clear the guide ID set on ${ids.length === 1 ? "1 channel" : `${num(ids.length)} channels`}? `
+    + "Names, numbers, logos, groups, order and on/off stay.")) return;
+  (ids.length ? api("PATCH", "/channels", {ids, tvg: ""}) : Promise.resolve()).then(() => { loadChannels().catch(fail); startSync(); }, fail);
+};
 $("#syncAgain").onclick = startSync;
 dlg.onclose = () => follow = null;
 $("#settings").onsubmit = e => {
