@@ -383,6 +383,10 @@ def test_guide_renames():
     assert db.renamed([("a.uk", "")], [("b.uk", ""), ("c.uk", "")]) == {}  # no name is no evidence
     # a channel missing for a day is not renamed into a sibling that was there all along
     assert db.renamed([("lon.uk", "BBC One"), ("sco.uk", "BBC One")], [("sco.uk", "BBC One")]) == {}
+    # names in any script are compared whole, never boiled down to their digits
+    assert db.renamed([("rossiya1.ru", "Россия 1")], [("match.ru", "Матч ТВ 1"), ("ntv.ru", "НТВ")]) == {}
+    assert db.renamed([("r1.ru", "Россия 1")], [("Rossiya.1.HD.ru", "Россия 1 HD")]) == {"r1.ru": "Rossiya.1.HD.ru"}
+    assert db.renamed([("a.uk", "1")], [("b.uk", "1 HD")]) == {}  # digits alone say nothing
 
     db.put("upstream_url", upstream(("d.fr", "France 2"), ("zz.uk", "Mystery"), ("c.us", "CNN")))
     sync.sync()
