@@ -1,3 +1,7 @@
 *
 !requirements.txt
 !app
+# just enough of .git for app/version.py to name the commit being built
+!.git/HEAD
+!.git/refs/heads
+!.git/packed-refs

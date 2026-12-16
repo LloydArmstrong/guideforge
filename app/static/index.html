@@ -338,6 +338,7 @@
           <div><dt>Guide size</dt><dd id="size"></dd></div>
           <div><dt>Contents</dt><dd id="contents"></dd></div>
           <div><dt>Last error</dt><dd id="lastError"></dd></div>
+          <div><dt>Version</dt><dd id="version"></dd></div>
         </dl>
       </div>
     </div>
@@ -486,6 +487,7 @@ async function refresh() {
   $("#contents").textContent = st.channels == null ? "not yet" : `${num(st.channels)} channels, ${num(st.guide_channels)} with guide data, ${num(st.programmes)} programmes`;
   $("#lastError").textContent = st.error ? sentence(st.error) : "none";
   $("#lastError").classList.toggle("stop", !!st.error);
+  $("#version").textContent = s.version;  // the commit the running copy was built from
 
   if (!settingsLoaded) {  // only once, so polling never overwrites what is being typed
     for (const [k, v] of Object.entries(s.settings)) {

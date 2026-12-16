@@ -4,6 +4,8 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app app
+# The commit being built, for the editor's Sync record. Without a .git in the build it says "unknown".
+RUN --mount=type=bind,target=/ctx python -m app.version /ctx/.git > app/VERSION
 
 RUN useradd --system --uid 10001 guideforge && mkdir /data && chown guideforge /data
 USER guideforge

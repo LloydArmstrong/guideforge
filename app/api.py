@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
-from . import db, publish, sync, xtream
+from . import db, publish, sync, version, xtream
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +67,7 @@ def state():
     return {
         "settings": {key: db.get(key) for key in Settings.model_fields},
         "status": db.get("status"),
+        "version": version.VERSION,
         "running": sync.state["running"],
         "progress": sync.state["progress"],
         "dirty": db.get("dirty"),
