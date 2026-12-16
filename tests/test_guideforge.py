@@ -383,6 +383,10 @@ def test_guide_renames():
     assert db.renamed([("a.uk", "")], [("b.uk", ""), ("c.uk", "")]) == {}  # no name is no evidence
     # a channel missing for a day is not renamed into a sibling that was there all along
     assert db.renamed([("lon.uk", "BBC One"), ("sco.uk", "BBC One")], [("sco.uk", "BBC One")]) == {}
+    # names in any script are compared whole, never boiled down to their digits
+    assert db.renamed([("rossiya1.ru", "Россия 1")], [("match.ru", "Матч ТВ 1"), ("ntv.ru", "НТВ")]) == {}
+    assert db.renamed([("r1.ru", "Россия 1")], [("Rossiya.1.HD.ru", "Россия 1 HD")]) == {"r1.ru": "Rossiya.1.HD.ru"}
+    assert db.renamed([("a.uk", "1")], [("b.uk", "1 HD")]) == {}  # digits alone say nothing
 
     db.put("upstream_url", upstream(("d.fr", "France 2"), ("zz.uk", "Mystery"), ("c.us", "CNN")))
     sync.sync()
@@ -416,6 +420,27 @@ def test_guide_renames():
     assert {c["tvg"] for c in db.channels() if c["grp"] == "Big"} == {f"Chan.{i}.HD.uk" for i in range(n)}
 
 
+def test_version():
+    from app import version
+
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    root = Path(tempfile.mkdtemp())
+    loose, packed, detached = (root / name for name in ("loose", "packed", "detached"))
+    for git in (loose, packed):
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (loose / "refs/heads").mkdir(parents=True)
+    (loose / "refs/heads/main").write_text(sha + "\n")
+    (packed / "packed-refs").write_text(f"# pack-refs with: peeled fully-peeled sorted\n{sha} refs/heads/main\n")
+    detached.mkdir()
+    (detached / "HEAD").write_text("fedcba9876543210fedcba9876543210fedcba98\n")  # git checkout <sha>
+    assert version.commit(loose) == version.commit(packed) == "0123456"
+    assert version.commit(detached) == "fedcba9"
+    assert version.commit(root / "missing") is None
+    with TestClient(app) as http:
+        assert http.get("/api/state", auth=("admin", "pw")).json()["version"] == version.VERSION
+
+
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 0), partial(Provider, directory=WWW))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -425,4 +450,5 @@ if __name__ == "__main__":
     test_serving()
     test_viewer_login()
     test_guide_renames()
+    test_version()
     print("ok")

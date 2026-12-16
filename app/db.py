@@ -224,10 +224,12 @@ _QUALITY = {"hd", "fhd", "uhd", "sd", "4k", "hevc"}
 def _keys(channel_id, name):
     """Ways to recognise a guide channel, strictest first: id, name, then both without quality tags.
 
-    Case and punctuation never count. Digits do, so "BBC One +1" never passes for "BBC One".
+    Case and punctuation never count. Letters in any script do, and so do digits, so "BBC One +1"
+    never passes for "BBC One". A key without a letter ("1", "HD 1") is too thin to go on and comes back empty.
     """
-    words = [re.findall(r"[a-z0-9]+", text.lower()) for text in (channel_id, name or "")]
-    return ["".join(w) for w in words] + ["".join(t for t in w if t not in _QUALITY) for w in words]
+    words = [re.findall(r"[^\W_]+", text.lower()) for text in (channel_id, name or "")]
+    keys = ["".join(w) for w in words] + ["".join(t for t in w if t not in _QUALITY) for w in words]
+    return [key if any(ch.isalpha() for ch in key) else "" for key in keys]
 
 
 def renamed(old, new):

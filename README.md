@@ -53,7 +53,7 @@ Players such as TiviMate take channels, their order and their groups from the **
 
 - **Arrange once.** Turn channels and whole groups on or off, drag them into order, rename them, and set channel numbers and logos. Reordering works from the keyboard too.
 - **Copes with huge providers.** Tens of thousands of channels in hundreds of groups are normal. Find groups by name and switch many on or off at once.
-- **A guide that fits.** The XMLTV guide is trimmed to the channels you publish and served gzipped. A channel the guide cannot match is flagged, so you can point it at the right one. When the guide supplier renames a channel, the channels pointed at it follow it to its new ID.
+- **A guide that fits.** The XMLTV guide is trimmed to the channels you publish and served gzipped. A channel the guide cannot match is flagged, so you can point it at the right one. When the guide supplier renames a channel, the channels pointed at it follow it to its new ID. To start again from your provider's own guide IDs, press **Reset guide matches** under **Source**: it keeps your names, numbers, logos, groups and order.
 - **Stays the way you left it.** Your line-up is re-applied on every sync. New channels join the end of their group and nothing is reshuffled.
 - **Nothing goes out by accident.** Edits wait until you press Sync now or the daily schedule runs. If a download fails, players keep the last good edition.
 - **An address per viewer.** Each person or device gets their own playlist and guide addresses. Revoke one without touching the rest.
@@ -184,7 +184,7 @@ sudo usermod -aG docker $USER    # then log out and back in
 
 > **Good to know.** The containers restart on their own when the Pi comes back up. Already running `cloudflared` on the Pi itself? Leave out `--profile tunnel` and `TUNNEL_TOKEN`, and set the Service URL to `http://localhost:8081` instead.
 
-To update, pull and rebuild. Your line-up lives in a Docker volume and is kept.
+To update, pull and rebuild. Your line-up lives in a Docker volume and is kept. The **Version** line under **Source** shows the commit that is running, to compare with the latest one on GitHub.
 
 ```sh
 git pull
