@@ -199,6 +199,13 @@ def layout():
         return rows
 
 
+def clear_lineup():
+    """Forget every channel and group, with every edit made to them, as if GuideForge had never synced."""
+    with connect() as con:
+        con.execute("DELETE FROM channels")
+        con.execute("DELETE FROM groups")
+
+
 def update_channels(ids, fields):
     """Set the same column values on many channels at once."""
     if not fields or not fields.keys() <= EDITABLE:  # column names are interpolated below

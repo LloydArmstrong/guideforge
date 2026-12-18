@@ -343,6 +343,9 @@
         <h3 class="head" style="margin-top:24px">Guide matches</h3>
         <p class="note" style="margin-bottom:12px">Clears the guide ID on every channel, so each one uses the ID your provider gives it, then syncs. Names, numbers, logos, groups, order and on/off stay as you set them.</p>
         <button id="resetGuide" class="btn danger" type="button">Reset guide matches</button>
+        <h3 class="head" style="margin-top:24px">Start over</h3>
+        <p class="note" style="margin-bottom:12px">Removes every change you have made to the line-up, then syncs. Your Source settings and viewers stay.</p>
+        <button id="fullReset" class="btn danger" type="button">Full reset</button>
       </div>
     </div>
   </section>
@@ -486,6 +489,8 @@ async function refresh() {
   $("#syncBtn").textContent = s.running ? "Syncing" : "Sync now";
   $("#syncBtn").classList.toggle("busy", !!s.running);
   $("#syncBtn").title = s.running ? "Show the sync under way" : "";
+  $("#fullReset").disabled = !configured || !!s.running;
+  $("#fullReset").title = s.running ? "Wait for the sync under way to finish" : "";
 
   $("#lastSync").textContent = when(st.last_sync);
   $("#nextSync").textContent = when(s.next_sync);
@@ -629,15 +634,16 @@ function renderSync(s) {
 }
 
 // Pressing Sync now starts a sync, or shows the one already running (a scheduled one, say).
-function startSync() {
+// path is the endpoint that starts it: /reset starts the line-up over first.
+function startSync(path = "/sync") {
   const running = !!lastState?.running;
-  follow = {phase: "running", at: -1, seen: running, posted: running ? 0 : Infinity, drawn: null};
+  follow = {phase: "running", at: -1, seen: running, posted: running ? 0 : Infinity, drawn: null, path};
   if (!running) { startedAt = Date.now(); fetched = {}; $("#syncBtn").textContent = "Syncing"; }
   renderSync(lastState);
   if (!dlg.open) dlg.showModal();
-  if (!running) api("POST", "/sync").then(() => { if (follow) follow.posted = performance.now(); }, e => { dlg.close(); fail(e); }).then(poll);
+  if (!running) api("POST", path).then(() => { if (follow) follow.posted = performance.now(); }, e => { dlg.close(); fail(e); }).then(poll);
 }
-$("#syncBtn").onclick = startSync;
+$("#syncBtn").onclick = () => startSync();
 // Every channel back on the guide ID its provider gives it, then a fresh sync. The rest of the line-up stays.
 $("#resetGuide").onclick = () => {
   if (!loaded) return fail(new Error("The line-up is still loading. Try again in a moment."));
@@ -646,7 +652,13 @@ $("#resetGuide").onclick = () => {
     + "Names, numbers, logos, groups, order and on/off stay.")) return;
   (ids.length ? api("PATCH", "/channels", {ids, tvg: ""}) : Promise.resolve()).then(() => { loadChannels().catch(fail); startSync(); }, fail);
 };
-$("#syncAgain").onclick = startSync;
+// Every edit to the line-up gone, then a fresh sync rebuilds it from the provider. Source settings and viewers stay.
+$("#fullReset").onclick = () => {
+  if (confirm("Start the line-up over from your provider? Every change you have made goes: names, numbers, logos, "
+    + "guide IDs, on/off, groups and order. Your Source settings and viewers stay. Players get your provider's whole "
+    + "live list at their next refresh. This cannot be undone.")) startSync("/reset");
+};
+$("#syncAgain").onclick = () => startSync(follow?.path);  // a failed Full reset is tried again as one
 dlg.onclose = () => follow = null;
 $("#settings").onsubmit = e => {
   e.preventDefault();

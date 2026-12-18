@@ -115,6 +115,17 @@ def sync_now():
     return {}
 
 
+@router.post("/reset", status_code=202)
+def reset():
+    """Start the line-up over from the provider: every edit goes, the Source settings and viewers stay."""
+    if not any(sync.sources()):
+        raise HTTPException(400, "Add your provider login or a guide address under Source first")
+    if sync.state["running"]:  # never queued behind a sync the operator may not know is running
+        raise HTTPException(409, "A sync is under way. Try again when it finishes.")
+    sync.reset_now()
+    return {}
+
+
 @router.get("/channels")
 def channels():
     return {"groups": db.groups(), "channels": db.channels(), "guide": db.guide_ids()}

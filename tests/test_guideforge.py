@@ -527,6 +527,46 @@ def test_playlist_guide():
     assert time.monotonic() - started < 5, "resolving guide IDs must not scan the guides once per channel"
 
 
+def test_full_reset():
+    db.put("xtream_url", url(""))
+    db.put("xtream_user", "user")
+    db.put("xtream_pass", "pa ss")
+    db.put("upstream_url", upstream(("d.fr", "France 2"), ("c.us", "CNN")))
+    sync.sync()
+    db.update_channels(["101"], {"name": "Mine", "tvg": "x.fr", "lcn": "7", "icon": "http://i/x.png", "enabled": False})
+    db.rename_group("France", "Français")
+    db.set_order(["104", "103", "102", "101"])
+    db.add_token("Kept viewer")
+    db.set_token_login(next(t["token"] for t in db.tokens() if t["label"] == "Kept viewer"), "viewer", "secret")
+    before, tokens = db.channels(), db.tokens()
+    settings = {k: db.get(k) for k in ("xtream_url", "upstream_url", "schedule", "public_url")}
+
+    # the provider refuses the login: nothing is wiped, and players keep what they had
+    db.put("xtream_pass", "wrong")
+    sync.sync(reset=True)
+    assert "did not accept" in db.get("status")["error"] and db.channels() == before
+    db.put("xtream_pass", "pa ss")
+
+    sync.sync(reset=True)
+    st = db.get("status")
+    assert st["error"] is None and st["renamed_guide_count"] == 0, st
+    assert [(c["id"], c["grp"], c["enabled"]) for c in db.channels()] == [
+        ("103", "USA", 1), ("101", "France", 1), ("102", "UK", 1), ("104", "", 1)]
+    assert all(c[f] is None for c in db.channels() for f in ("name", "icon", "lcn", "tvg"))
+    assert db.groups() == ["USA", "France", "UK", ""]
+    assert db.tokens() == tokens and {k: db.get(k) for k in settings} == settings
+    assert len(playlist()) == 4 and not db.get("dirty")
+
+    with TestClient(app) as http:
+        auth = ("admin", "pw")
+        sync.state["running"] = "downloading the guide"  # a sync under way
+        assert http.post("/api/reset", auth=auth).status_code == 409
+        sync.state["running"] = None
+        assert http.post("/api/reset", auth=auth).status_code == 202
+        while sync.state["running"]:
+            time.sleep(0.01)
+
+
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 0), partial(Provider, directory=WWW))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -538,4 +578,5 @@ if __name__ == "__main__":
     test_guide_renames()
     test_version()
     test_playlist_guide()
+    test_full_reset()
     print("ok")

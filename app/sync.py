@@ -72,8 +72,12 @@ def sources():
     return (login if all(login) else None), db.get("playlist_url"), db.get("upstream_url")
 
 
-def _refresh(login, playlist_url, guide_url):
-    """Download the configured sources and bring the channel list up to date."""
+def _refresh(login, playlist_url, guide_url, reset=False):
+    """Download the configured sources and bring the channel list up to date.
+
+    reset starts the line-up over from the provider, only once the channel list is in hand:
+    a download that fails leaves the operator's line-up as it was.
+    """
     guide = []
     if guide_url:
         _step("downloading the guide")
@@ -109,6 +113,9 @@ def _refresh(login, playlist_url, guide_url):
             raise ValueError("the playlist address returned no channels, is it an M3U playlist?")
     else:
         entries = [_guide_row(c) for c in guide]
+    if reset:
+        db.clear_lineup()
+        _status(renamed_guide_ids=[], renamed_guide_count=0)  # any it followed were on channels now dropped
     db.import_channels(entries, playlist=bool(login or playlist_url))
     _refresh_playlist_guide(playlist_guide)
     _status(last_sync=db.now())
@@ -176,14 +183,14 @@ def _build():
             raise RuntimeError(f"R2 upload failed: {e}") from e
 
 
-def sync():
-    """Fetch upstream, pick up new channels, and publish the playlist and guide."""
+def sync(reset=False):
+    """Fetch upstream, pick up new channels, and publish the playlist and guide. reset: see _refresh."""
     with _job("sync"):
         configured = sources()
         if not any(configured):
             return
         try:
-            _refresh(*configured)
+            _refresh(*configured, reset=reset)
         except Exception:
             if db.get("dirty"):  # a failed download must not hold the operator's edits back
                 doing = state["running"]
@@ -193,10 +200,15 @@ def sync():
         _build()
 
 
-def sync_now():
+def sync_now(reset=False):
     # Said before the thread starts, so the editor's very next look already finds a sync under way.
     state["running"] = state["running"] or "starting the sync"
-    threading.Thread(target=sync, daemon=True).start()
+    threading.Thread(target=sync, args=(reset,), daemon=True).start()
+
+
+def reset_now():
+    """Start the line-up over from the provider, in the background."""
+    sync_now(reset=True)
 
 
 def trigger(spec):
