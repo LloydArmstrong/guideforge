@@ -494,6 +494,33 @@ def test_playlist_guide():
     with db.connect() as con:
         assert {r[0] for r in con.execute("SELECT programmes FROM epg_channels")} == {1}
 
+    # each guide id resolves to one guide: premium where it has programmes, then the provider's own
+    upstream(("D.FR", "France 2 (provider)"), ("c.us", "CNN (provider)"), ("m.uk", "Mystery (provider)"),
+             ("e.uk", "Empty (provider)"), file="provider-guide.xml.gz", empty=["e.uk"])
+    ids = ["101", "102", "103", "104"]
+    db.update_channels(ids, {"enabled": True, "tvg": None, "name": None})
+    db.update_channels(["102"], {"tvg": "m.uk"})     # an override the playlist guide answers
+    db.update_channels(["103"], {"tvg": "gone.uk"})  # an override nothing answers: falls back to c.us
+    db.update_channels(["104"], {"tvg": "e.uk"})     # listed, but no programmes anywhere
+    sync.sync()
+    tv, chans, progs = guide()
+    assert sorted(chans) == ["c.us", "d.fr", "m.uk"]
+    assert {i: progs.count(i) for i in chans} == {"c.us": 2, "d.fr": 2, "m.uk": 2}  # never doubled
+    names = {c.get("id"): c.findtext("display-name") for c in tv.iter("channel")}
+    assert names["d.fr"] == "France 2" and names["c.us"] == "CNN (provider)"  # premium first, then playlist
+    tvg = {s.rsplit("/", 1)[1].split(".")[0]: i.split('tvg-id="')[1].split('"')[0] for i, s in playlist() if 'tvg-id="' in i}
+    assert (tvg["101"], tvg["102"], tvg["103"], tvg["104"]) == ("d.fr", "m.uk", "c.us", "e.uk")
+    st = db.get("status")
+    assert (st["guide_channels"], st["premium_channels"], st["playlist_channels"]) == (3, 1, 2)
+
+    # a big line-up resolves quickly
+    many = [{"id": f"x{i}", "grp": "Many", "url": f"http://x/{i}", "extra": None, "up_name": "",
+             "up_icon": None, "up_lcn": None, "up_tvg": f"m{i}.uk"} for i in range(20000)]
+    db.import_channels(many, playlist=True)
+    started = time.monotonic()
+    db.layout()
+    assert time.monotonic() - started < 5, "resolving guide IDs must not scan the guides once per channel"
+
 
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 0), partial(Provider, directory=WWW))

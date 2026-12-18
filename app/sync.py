@@ -147,8 +147,10 @@ def _build():
         if row["xml"] and row["tvg"] not in guide:
             guide[row["tvg"]] = {**row, "id": row["tvg"]}
     programmes = 0
-    if db.UPSTREAM.exists():
-        programmes = transform.build(db.UPSTREAM, db.OUTPUT, list(guide.values()))["programmes"]
+    sources = {"premium": db.UPSTREAM, "playlist": db.PLAYLIST_GUIDE}
+    if any(path.exists() for path in sources.values()):
+        programmes = transform.build(sources, db.OUTPUT, list(guide.values()))["programmes"]
+    premium = sum(row["src"] == "premium" for row in guide.values())
     streams = [row for row in rows if row["url"]]
     if streams:
         transform.build_playlist(db.PLAYLIST, streams)
@@ -159,9 +161,12 @@ def _build():
         output_bytes=db.OUTPUT.stat().st_size if db.OUTPUT.exists() else None,
         channels=len(rows),
         guide_channels=len(guide),
+        premium_channels=premium,
+        playlist_channels=len(guide) - premium,
         programmes=programmes,
     )
-    log.info("published %d channels, %d with guide data, %d programmes", len(rows), len(guide), programmes)
+    log.info("published %d channels, %d with guide data (%d premium, %d playlist), %d programmes",
+             len(rows), len(guide), premium, len(guide) - premium, programmes)
     if publish.enabled() and db.OUTPUT.exists():
         _step("uploading the guide to R2")
         try:

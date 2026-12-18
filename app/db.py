@@ -154,24 +154,48 @@ def channels():
         return [dict(r) for r in rows]
 
 
-def layout():
-    """The channels to publish, in player order, each with its matching guide channel if there is one.
+# Both guides as one list. Each half filters on lower(id) itself, so each uses its own index.
+_GUIDES = """
+SELECT 'premium' AS src, id, name, xml, programmes FROM epg_channels WHERE lower(id) = lower(:wanted)
+UNION ALL
+SELECT 'playlist', id, name, xml, programmes FROM playlist_guide WHERE lower(id) = lower(:wanted)
+"""
+# Which guide answers for an id: one with programmes first, the premium guide before the provider's own.
+_RANK = "programmes = 0, src = 'playlist'"
 
-    Providers and guides disagree about letter case ("Sport1.de" against "sport1.de"), so a guide
-    channel matches whatever its case, an exact match winning. `tvg` comes back spelled the
-    guide's way, so the published playlist and guide agree for any player.
+
+def _resolve(con, wanted):
+    """The guide channel that answers for `wanted`, or None when no guide has programmes for it.
+
+    Providers and guides disagree about letter case ("Sport1.de" against "sport1.de"), so an id
+    matches whatever its case, an exact match winning.
+    """
+    if not wanted:
+        return None
+    hit = con.execute(f"SELECT * FROM ({_GUIDES}) ORDER BY {_RANK}, id != :wanted LIMIT 1", {"wanted": wanted}).fetchone()
+    return hit if hit and hit["programmes"] else None
+
+
+def layout():
+    """The channels to publish, in player order, each with the guide channel that answers for it, if any.
+
+    A channel is looked up by its guide id, then by the id its provider gives it. `tvg` comes back
+    spelled the guide's way, so the published playlist and guide agree for any player, and `src`
+    says which guide it comes from.
     """
     with connect() as con:
-        rows = con.execute(
-            "SELECT c.grp, c.url, c.extra, c.name, c.icon, c.lcn, e.xml,"
-            " COALESCE(e.id, c.tvg, c.up_tvg, '') AS tvg, COALESCE(c.name, c.up_name, '') AS shown_name,"
+        rows = [dict(r) for r in con.execute(
+            "SELECT c.grp, c.url, c.extra, c.name, c.icon, c.lcn, c.tvg, c.up_tvg,"
+            " COALESCE(c.name, c.up_name, '') AS shown_name,"
             " COALESCE(c.icon, c.up_icon, '') AS shown_icon, COALESCE(c.lcn, c.up_lcn, '') AS shown_lcn"
-            " FROM channels c LEFT JOIN epg_channels e ON e.id = COALESCE("
-            "   (SELECT id FROM epg_channels WHERE id = COALESCE(c.tvg, c.up_tvg)),"
-            "   (SELECT id FROM epg_channels WHERE lower(id) = lower(COALESCE(c.tvg, c.up_tvg)) LIMIT 1))"
-            f" {_GROUPS} WHERE c.enabled AND c.present {_PLAYER_ORDER}"
-        )
-        return [dict(r) for r in rows]
+            f" FROM channels c {_GROUPS} WHERE c.enabled AND c.present {_PLAYER_ORDER}"
+        )]
+        for row in rows:
+            tvg, up = row.pop("tvg"), row.pop("up_tvg")
+            hit = _resolve(con, tvg or up) or (_resolve(con, up) if tvg and tvg != up else None)
+            row["xml"], row["src"] = (hit["xml"], hit["src"]) if hit else (None, None)
+            row["tvg"] = hit["id"] if hit else tvg or up or ""
+        return rows
 
 
 def update_channels(ids, fields):
