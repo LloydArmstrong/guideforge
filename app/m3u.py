@@ -25,6 +25,19 @@ def with_login(text, username, password):
     return text.replace(f"/{operator[1]}/", f"/{quote(username, safe='')}/{quote(password, safe='')}/")
 
 
+def guide_url(path):
+    """The guide the playlist names on its #EXTM3U line (url-tvg, or x-tvg-url): the first http(s) address, or None."""
+    with xmltv.open_xml(path) as f:
+        first = f.readline().decode("utf-8-sig", "replace")
+    if not first.startswith("#EXTM3U"):
+        return None
+    attrs = dict(_ATTR.findall(first))
+    for address in (attrs.get("url-tvg") or attrs.get("x-tvg-url") or "").split(","):
+        if urlsplit(address.strip()).scheme in ("http", "https"):
+            return address.strip()
+    return None
+
+
 def read_entries(path):
     """Yield one channel row per live stream, in playlist order."""
     # ponytail: live TV only. Provider playlists can carry 100k+ film and series entries, which the

@@ -80,7 +80,7 @@ def _refresh(login, playlist_url, guide_url):
         tmp = db.UPSTREAM.with_suffix(".part")
         size = ingest.fetch(guide_url, tmp, _progress)
         _step("reading the guide")
-        guide = list(xmltv.read_channels(tmp))
+        guide = xmltv.read_channels(tmp)
         if not guide:  # an error page or empty file must not replace a good cache
             raise ValueError("the guide address returned no <channel> elements, is it XMLTV?")
         tmp.replace(db.UPSTREAM)
@@ -89,26 +89,53 @@ def _refresh(login, playlist_url, guide_url):
             log.info("guide channel %s is now %s; its channels follow it", was, now)
         # the editor polls the status every second: name a few moves, count them all
         _status(upstream_bytes=size, renamed_guide_ids=followed[:20], renamed_guide_count=len(followed))
+    playlist_guide = None
     if login:
         _step("reading your channels from the provider")
         entries = list(xtream.read_channels(*login))
         if not entries:
             raise ValueError("the provider lists no live channels for this login")
-        db.import_channels(entries, playlist=True)
+        playlist_guide = xtream.guide_url(*login)
     elif playlist_url:
         _step("downloading the playlist from your provider")
         tmp = db.PLAYLIST.with_suffix(".download")
         try:
             ingest.fetch(playlist_url, tmp, _progress)
             entries = list(m3u.read_entries(tmp))
+            playlist_guide = m3u.guide_url(tmp)
         finally:
             tmp.unlink(missing_ok=True)  # it holds the provider login; the database keeps what is needed
         if not entries:
             raise ValueError("the playlist address returned no channels, is it an M3U playlist?")
-        db.import_channels(entries, playlist=True)
     else:
-        db.import_channels([_guide_row(c) for c in guide], playlist=False)
+        entries = [_guide_row(c) for c in guide]
+    db.import_channels(entries, playlist=bool(login or playlist_url))
+    _refresh_playlist_guide(playlist_guide)
     _status(last_sync=db.now())
+
+
+def _refresh_playlist_guide(url):
+    """Fetch the provider's own guide. A failure keeps the last good copy and never stops the sync."""
+    if not url:
+        db.set_playlist_guide([])
+        db.PLAYLIST_GUIDE.unlink(missing_ok=True)
+        return
+    tmp = db.PLAYLIST_GUIDE.with_suffix(".part")
+    try:
+        _step("downloading the playlist guide")
+        size = ingest.fetch(url, tmp, _progress)
+        _step("reading the playlist guide")
+        chans = xmltv.read_channels(tmp)
+        if not chans:
+            raise ValueError("the playlist guide returned no <channel> elements")
+        tmp.replace(db.PLAYLIST_GUIDE)
+        db.set_playlist_guide(chans)
+        _status(playlist_guide_bytes=size, playlist_guide_error=None)
+    except Exception as e:  # its address holds the login, so it is never logged
+        log.warning("playlist guide not refreshed, keeping the last copy: %s", e)
+        _status(playlist_guide_error=f"playlist guide: {e}")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _build():

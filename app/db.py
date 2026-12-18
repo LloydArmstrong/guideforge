@@ -14,6 +14,7 @@ DB = DATA / "guideforge.db"
 UPSTREAM = DATA / "upstream.cache"  # last good guide download, exactly as received
 OUTPUT = DATA / "epg.xml.gz"  # the published guide
 PLAYLIST = DATA / "playlist.m3u"  # the published playlist, minus its #EXTM3U line (serve.py writes that per viewer)
+PLAYLIST_GUIDE = DATA / "playlist-guide.cache"  # last good download of the provider's own guide
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channels (
@@ -30,9 +31,14 @@ CREATE TABLE IF NOT EXISTS channels (
 CREATE INDEX IF NOT EXISTS channels_grp ON channels (grp, enabled);
 -- Players list groups in this order, and channels by position inside each.
 CREATE TABLE IF NOT EXISTS groups (name TEXT PRIMARY KEY, position INTEGER NOT NULL);
--- The upstream guide's channels, replaced on every sync. A channel gets guide data when its tvg id matches one.
-CREATE TABLE IF NOT EXISTS epg_channels (id TEXT PRIMARY KEY, name TEXT, xml TEXT NOT NULL);
+-- The premium guide's channels, replaced on every sync, with how many programmes each has.
+CREATE TABLE IF NOT EXISTS epg_channels (id TEXT PRIMARY KEY, name TEXT, xml TEXT NOT NULL,
+                                         programmes INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS epg_channels_lower ON epg_channels (lower(id));
+-- The provider's own guide, the same way. It answers for every id the premium guide has no programmes for.
+CREATE TABLE IF NOT EXISTS playlist_guide (id TEXT PRIMARY KEY, name TEXT, xml TEXT NOT NULL,
+                                           programmes INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX IF NOT EXISTS playlist_guide_lower ON playlist_guide (lower(id));
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- A viewer's own provider login, swapped into their playlist; NULL means the operator's.
 CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY, label TEXT NOT NULL, created TEXT NOT NULL,
@@ -95,6 +101,9 @@ def init():
         con.executescript(SCHEMA)
         if not any(column[1] == "xtream_user" for column in con.execute("PRAGMA table_info(tokens)")):
             con.executescript("ALTER TABLE tokens ADD COLUMN xtream_user TEXT; ALTER TABLE tokens ADD COLUMN xtream_pass TEXT;")
+        if not any(column[1] == "programmes" for column in con.execute("PRAGMA table_info(epg_channels)")):
+            # rows from before programme counts count as having programmes until the next sync replaces them
+            con.execute("ALTER TABLE epg_channels ADD COLUMN programmes INTEGER NOT NULL DEFAULT 1")
         _ensure_groups(con, [r[0] for r in con.execute("SELECT grp FROM channels ORDER BY position")])
     if fresh:  # feeds are key-protected out of the box, so ship one working key
         add_token("default")
@@ -267,13 +276,20 @@ def set_epg_channels(chans):
         old = con.execute("SELECT id, name FROM epg_channels").fetchall()
         moves = renamed(old, [(c["id"], c["name"]) for c in chans])
         con.execute("DELETE FROM epg_channels")
-        con.executemany("INSERT OR REPLACE INTO epg_channels VALUES (:id, :name, :xml)", chans)
+        con.executemany("INSERT OR REPLACE INTO epg_channels VALUES (:id, :name, :xml, :programmes)", chans)
         by_lower = {was.lower(): was for was in moves}  # channels may spell an id in any case
         hits = [(cid, by_lower[tvg.lower()]) for cid, tvg in con.execute(
             "SELECT id, COALESCE(tvg, up_tvg) FROM channels WHERE url IS NOT NULL AND COALESCE(tvg, up_tvg) IS NOT NULL")
             if tvg.lower() in by_lower]  # one pass over the channels, however many ids were renamed
         con.executemany("UPDATE channels SET tvg = ? WHERE id = ?", [(moves[was], cid) for cid, was in hits])
         return {was: moves[was] for _, was in hits}
+
+
+def set_playlist_guide(chans):
+    """Replace the provider's own guide channels. Renames are not followed: its ids arrive with the channel list."""
+    with connect() as con:
+        con.execute("DELETE FROM playlist_guide")
+        con.executemany("INSERT OR REPLACE INTO playlist_guide VALUES (:id, :name, :xml, :programmes)", chans)
 
 
 def epg_channels():

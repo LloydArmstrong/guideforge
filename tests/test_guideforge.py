@@ -42,10 +42,14 @@ class Provider(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         asked = urlsplit(self.path)
-        if asked.path != "/player_api.php":
-            return super().do_GET()
         query = dict(parse_qsl(asked.query))
         ok = (query.get("username"), query.get("password")) == ("user", "pa ss")
+        if asked.path == "/xmltv.php":  # the provider's own guide
+            if not ok:
+                return self.send_error(403)
+            self.path = "/provider-guide.xml.gz"
+        if asked.path != "/player_api.php":
+            return super().do_GET()
         answers = {None: {"user_info": {"auth": 1}}, "get_live_categories": CATEGORIES, "get_live_streams": STREAMS}
         body = json.dumps(answers[query.get("action")] if ok else {"user_info": {"auth": 0}}).encode()
         self.send_response(200)
@@ -59,8 +63,8 @@ def url(name):
     return f"http://127.0.0.1:{server.server_port}/{name}"
 
 
-def upstream(*chans):
-    """Publish a gzipped guide with two programmes per channel; returns its URL.
+def upstream(*chans, file="guide.xml.gz", empty=()):
+    """Publish a gzipped guide with two programmes per channel, none for those in `empty`; returns its URL.
 
     A channel is an id, named after itself in capitals, or an (id, display name) pair.
     """
@@ -73,16 +77,17 @@ def upstream(*chans):
     progs = "".join(
         f'<programme start="2026010{n}0000 +0000" channel="{i}"><title>Show {n} &amp; more</title></programme>\n'
         for i in ids
+        if i not in empty
         for n in (1, 2)
     )
-    (WWW / "guide.xml.gz").write_bytes(gzip.compress(f'<?xml version="1.0"?><tv>{chans}{progs}</tv>'.encode()))
-    return url("guide.xml.gz")
+    (WWW / file).write_bytes(gzip.compress(f'<?xml version="1.0"?><tv>{chans}{progs}</tv>'.encode()))
+    return url(file)
 
 
-def provider(password="pass"):
+def provider(password="pass", guide=None):
     """Publish an Xtream-style playlist: three live channels and one film; returns its URL."""
     (WWW / "get.php").write_text(
-        "#EXTM3U\n"
+        (f'#EXTM3U url-tvg="{guide}"\n' if guide else "#EXTM3U\n") +
         '#EXTINF:-1 tvg-id="d.fr" tvg-name="FR: France 2" tvg-logo="http://logo/f2.png" group-title="France" timeshift="3",FR: France 2\n'
         f"http://prov:8080/live/user/{password}/101.ts\n"
         '#EXTINF:-1 tvg-id="" group-title="UK",UK: Mystery "One"\n'
@@ -441,6 +446,55 @@ def test_version():
         assert http.get("/api/state", auth=("admin", "pw")).json()["version"] == version.VERSION
 
 
+def test_playlist_guide():
+    assert xtream.guide_url("http://h:8080", "u", "pa ss") == "http://h:8080/xmltv.php?username=u&password=pa%20ss"
+    header = WWW / "header.m3u"
+    for first, found in [('#EXTM3U url-tvg="http://a/e.xml.gz,http://b/x.xml"', "http://a/e.xml.gz"),
+                         ('#EXTM3U x-tvg-url="https://c/g.xml"', "https://c/g.xml"),
+                         ('#EXTM3U url-tvg="ftp://no"', None), ("#EXTM3U", None)]:
+        header.write_text(first + "\n#EXTINF:-1,A\nhttp://h/1.ts\n")
+        assert m3u.guide_url(header) == found
+
+    db.put("xtream_url", url(""))
+    db.put("xtream_user", "user")
+    db.put("xtream_pass", "pa ss")
+    db.put("upstream_url", upstream(("d.fr", "France 2"), ("c.us", "CNN"), empty=["c.us"]))
+    upstream(("D.FR", "France 2 (provider)"), ("c.us", "CNN (provider)"), ("m.uk", "Mystery (provider)"),
+             ("e.uk", "Empty (provider)"), file="provider-guide.xml.gz", empty=["e.uk"])
+    sync.sync()
+    status = db.get("status")
+    assert status["error"] is None and status["playlist_guide_error"] is None, status
+    assert status["playlist_guide_bytes"] > 0 and db.PLAYLIST_GUIDE.exists()
+    with db.connect() as con:
+        assert dict(con.execute("SELECT id, programmes FROM epg_channels").fetchall()) == {"d.fr": 2, "c.us": 0}
+        assert dict(con.execute("SELECT id, programmes FROM playlist_guide").fetchall()) == {
+            "D.FR": 2, "c.us": 2, "m.uk": 2, "e.uk": 0}
+
+    # an error page from the provider's guide: the sync still succeeds and keeps the last good copy
+    (WWW / "provider-guide.xml.gz").write_bytes(b"<html>502</html>")
+    sync.sync()
+    status = db.get("status")
+    assert status["error"] is None and "playlist guide" in status["playlist_guide_error"], status
+    with db.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM playlist_guide").fetchone()[0] == 4
+
+    # an M3U provider names its guide on its first line
+    db.put("xtream_pass", "")
+    upstream(("m.uk", "Mystery (provider)"), file="provider-guide.xml.gz")
+    db.put("playlist_url", provider(guide=url("provider-guide.xml.gz")))
+    sync.sync()
+    with db.connect() as con:
+        assert [r[0] for r in con.execute("SELECT id FROM playlist_guide")] == ["m.uk"]
+    db.put("xtream_pass", "pa ss")
+
+    # an install from before programme counts: its guide rows count as having programmes until the next sync
+    with db.connect() as con:
+        con.execute("ALTER TABLE epg_channels DROP COLUMN programmes")
+    db.init()
+    with db.connect() as con:
+        assert {r[0] for r in con.execute("SELECT programmes FROM epg_channels")} == {1}
+
+
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 0), partial(Provider, directory=WWW))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -451,4 +505,5 @@ if __name__ == "__main__":
     test_viewer_login()
     test_guide_renames()
     test_version()
+    test_playlist_guide()
     print("ok")
