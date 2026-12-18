@@ -59,12 +59,13 @@ def build_playlist(dst, layout):
     tmp.replace(dst)
 
 
-def build(src, dst, layout):
-    """Write dst (gzipped XMLTV): layout's channels in order, then their programmes streamed from src.
+def build(sources, dst, layout):
+    """Write dst (gzipped XMLTV): layout's channels in order, then their programmes streamed from sources.
 
+    sources maps a guide ("premium", "playlist") to its cache file. Each row takes its programmes
+    from its own guide only, so no channel ever shows both guides' programmes.
     dst is replaced atomically, so players never download a half-written guide.
     """
-    keep = {row["id"] for row in layout}
     programmes = 0
     tmp = dst.with_suffix(".part")
     with gzip.open(tmp, "wb", compresslevel=6) as gz, etree.xmlfile(gz, encoding="utf-8") as xf:
@@ -74,9 +75,13 @@ def build(src, dst, layout):
             for row in layout:
                 xf.write(apply_overrides(etree.fromstring(row["xml"], _PARSER), row))
                 xf.write("\n")
-            for el in xmltv.iter_elements(src):
-                if el.tag == "programme" and el.get("channel") in keep:
-                    xf.write(el)
-                    programmes += 1
+            for src, path in sources.items():
+                keep = {row["id"] for row in layout if row["src"] == src}
+                if not keep or not path.exists():
+                    continue
+                for el in xmltv.iter_elements(path):
+                    if el.tag == "programme" and el.get("channel") in keep:
+                        xf.write(el)
+                        programmes += 1
     tmp.replace(dst)
     return {"channels": len(layout), "programmes": programmes}

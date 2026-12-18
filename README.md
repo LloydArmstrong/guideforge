@@ -53,7 +53,8 @@ Players such as TiviMate take channels, their order and their groups from the **
 
 - **Arrange once.** Turn channels and whole groups on or off, drag them into order, rename them, and set channel numbers and logos. Reordering works from the keyboard too.
 - **Copes with huge providers.** Tens of thousands of channels in hundreds of groups are normal. Find groups by name and switch many on or off at once.
-- **A guide that fits.** The XMLTV guide is trimmed to the channels you publish and served gzipped. A channel the guide cannot match is flagged, so you can point it at the right one. When the guide supplier renames a channel, the channels pointed at it follow it to its new ID. To start again from your provider's own guide IDs, press **Reset guide matches** under **Source**: it keeps your names, numbers, logos, groups and order.
+- **A guide that fits.** The XMLTV guide is trimmed to the channels you publish and served gzipped. Your provider's own guide is fetched too, and fills in every channel your guide supplier has no programmes for. A channel neither guide can match is flagged, so you can point it at the right one. When the guide supplier renames a channel, the channels pointed at it follow it to its new ID. To start again from your provider's own guide IDs, press **Reset guide matches** under **Source**: it keeps your names, numbers, logos, groups and order.
+- **Start over whenever you like.** **Full reset** under **Source** removes every change you have made to the line-up (names, numbers, logos, guide IDs, on/off, groups and order) and syncs, so the line-up is rebuilt from your provider as on the first sync. Your Source settings and viewers stay. The line-up is only cleared once the provider's channel list has downloaded, so a failed download leaves it as it was.
 - **Stays the way you left it.** Your line-up is re-applied on every sync. New channels join the end of their group and nothing is reshuffled.
 - **Nothing goes out by accident.** Edits wait until you press Sync now or the daily schedule runs. If a download fails, players keep the last good edition.
 - **An address per viewer.** Each person or device gets their own playlist and guide addresses. Revoke one without touching the rest.
@@ -72,7 +73,12 @@ Players such as TiviMate take channels, their order and their groups from the **
 
 ### Guide Matching
 
-**Guide ID** is the guide channel a stream takes its programmes from. Ids are matched whatever their letter case. A stream the guide cannot match is shown in red; pick the right guide channel from the list to fix it.
+**Guide ID** is the guide channel a stream takes its programmes from. Ids are matched whatever their letter case. Two guides answer for them:
+
+- **Premium**: the guide address you enter under Source, from your EPG supplier. It wins wherever it has programmes for a channel.
+- **Playlist**: your provider's own guide, fetched by itself on every sync: from the Xtream login, or from the guide address an M3U link names on its first line. It answers for every channel the premium guide has no programmes for. If it fails to download, the last good copy is kept and the sync goes on.
+
+The Guide ID list labels each ID with the guide it comes from, and says when neither guide has programmes for it. A channel whose Guide ID gets no programmes falls back to the ID its provider gives it; hover over the Guide ID to see which guide and ID it uses. A stream neither guide can match is shown in red; pick the right guide channel from the list to fix it.
 
 ### Sync and Publishing
 
@@ -108,7 +114,7 @@ Responses carry `ETag`, `Last-Modified` and `Access-Control-Allow-Origin: *`, an
 |----------|-----|-------|
 | Docker and Docker Compose | Running GuideForge | Any always-on machine. A Raspberry Pi is plenty; see [the recommended setup](#recommended-setup-a-raspberry-pi-and-cloudflare-tunnel). |
 | An IPTV subscription | The channels | Your provider's Xtream Codes login (server, username, password), or an M3U link if that is all they give you. |
-| An XMLTV address | The TV guide | From an EPG supplier, if you want a guide in the player. |
+| An XMLTV address | The TV guide | From an EPG supplier. Optional: your provider's own guide covers every channel it leaves out. |
 | A player that takes an M3U playlist address | Watching | Such as TiviMate. |
 | A domain in Cloudflare | Watching away from home | The free plan is enough. Or use your own reverse proxy. |
 
@@ -131,7 +137,7 @@ docker compose up -d
 Without an `ADMIN_PASSWORD`, Docker Compose refuses to start.
 
 1. Open **`http://<host>:8000`** and sign in (any username, the admin password).
-2. Under **Source**, enter your provider's Xtream Codes login (server, username, password) and the guide address from your EPG supplier, and save.
+2. Under **Source**, enter your provider's Xtream Codes login (server, username, password) and the guide address from your EPG supplier, and save. The guide address is optional: your provider's own guide is used for every channel it leaves out.
    - If your provider gave you an M3U link instead of a login, open "My provider gave me an M3U link" and paste it there.
 3. Press **Sync now**. The status line at the top of the page says what the sync is doing while it runs. When it finishes, your channels appear under **Line-up** in the provider's groups.
 4. Arrange them, then press **Sync now** again to publish.

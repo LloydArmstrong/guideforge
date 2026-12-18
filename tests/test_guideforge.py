@@ -42,10 +42,14 @@ class Provider(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         asked = urlsplit(self.path)
-        if asked.path != "/player_api.php":
-            return super().do_GET()
         query = dict(parse_qsl(asked.query))
         ok = (query.get("username"), query.get("password")) == ("user", "pa ss")
+        if asked.path == "/xmltv.php":  # the provider's own guide
+            if not ok:
+                return self.send_error(403)
+            self.path = "/provider-guide.xml.gz"
+        if asked.path != "/player_api.php":
+            return super().do_GET()
         answers = {None: {"user_info": {"auth": 1}}, "get_live_categories": CATEGORIES, "get_live_streams": STREAMS}
         body = json.dumps(answers[query.get("action")] if ok else {"user_info": {"auth": 0}}).encode()
         self.send_response(200)
@@ -59,8 +63,8 @@ def url(name):
     return f"http://127.0.0.1:{server.server_port}/{name}"
 
 
-def upstream(*chans):
-    """Publish a gzipped guide with two programmes per channel; returns its URL.
+def upstream(*chans, file="guide.xml.gz", empty=()):
+    """Publish a gzipped guide with two programmes per channel, none for those in `empty`; returns its URL.
 
     A channel is an id, named after itself in capitals, or an (id, display name) pair.
     """
@@ -73,16 +77,17 @@ def upstream(*chans):
     progs = "".join(
         f'<programme start="2026010{n}0000 +0000" channel="{i}"><title>Show {n} &amp; more</title></programme>\n'
         for i in ids
+        if i not in empty
         for n in (1, 2)
     )
-    (WWW / "guide.xml.gz").write_bytes(gzip.compress(f'<?xml version="1.0"?><tv>{chans}{progs}</tv>'.encode()))
-    return url("guide.xml.gz")
+    (WWW / file).write_bytes(gzip.compress(f'<?xml version="1.0"?><tv>{chans}{progs}</tv>'.encode()))
+    return url(file)
 
 
-def provider(password="pass"):
+def provider(password="pass", guide=None):
     """Publish an Xtream-style playlist: three live channels and one film; returns its URL."""
     (WWW / "get.php").write_text(
-        "#EXTM3U\n"
+        (f'#EXTM3U url-tvg="{guide}"\n' if guide else "#EXTM3U\n") +
         '#EXTINF:-1 tvg-id="d.fr" tvg-name="FR: France 2" tvg-logo="http://logo/f2.png" group-title="France" timeshift="3",FR: France 2\n'
         f"http://prov:8080/live/user/{password}/101.ts\n"
         '#EXTINF:-1 tvg-id="" group-title="UK",UK: Mystery "One"\n'
@@ -301,7 +306,7 @@ def test_serving():
         assert listing["groups"] == ["Kids", "Favourites", "UK", "France", ""]  # "": the ungrouped stream's group, kept because in use
         assert [(c["id"], c["grp"], c["name"]) for c in listing["channels"]][:2] == [
             ("102", "Favourites", "Mystery"), ("103", "Favourites", "CNN")]  # the editor then saves where it was dropped
-        assert ["zz.uk", "ZZ.UK"] in listing["guide"]
+        assert ["zz.uk", "ZZ.UK", "premium", True] in listing["guide"]  # each id labelled with its guide
         sync.sync()
         assert not http.get("/api/state", auth=auth).json()["dirty"] and ",Mystery\n" in db.PLAYLIST.read_text()
 
@@ -441,6 +446,142 @@ def test_version():
         assert http.get("/api/state", auth=("admin", "pw")).json()["version"] == version.VERSION
 
 
+def test_playlist_guide():
+    assert xtream.guide_url("http://h:8080", "u", "pa ss") == "http://h:8080/xmltv.php?username=u&password=pa%20ss"
+    header = WWW / "header.m3u"
+    for first, found in [('#EXTM3U url-tvg="http://a/e.xml.gz,http://b/x.xml"', "http://a/e.xml.gz"),
+                         ('#EXTM3U x-tvg-url="https://c/g.xml"', "https://c/g.xml"),
+                         ('#EXTM3U tvg-url="http://d/t.xml"', "http://d/t.xml"),
+                         ('#EXTM3U url-tvg="ftp://no"', None), ("#EXTM3U", None)]:
+        header.write_text(first + "\n#EXTINF:-1,A\nhttp://h/1.ts\n")
+        assert m3u.guide_url(header) == found
+
+    db.put("xtream_url", url(""))
+    db.put("xtream_user", "user")
+    db.put("xtream_pass", "pa ss")
+    db.put("upstream_url", upstream(("d.fr", "France 2"), ("c.us", "CNN"), empty=["c.us"]))
+    upstream(("D.FR", "France 2 (provider)"), ("c.us", "CNN (provider)"), ("m.uk", "Mystery (provider)"),
+             ("e.uk", "Empty (provider)"), file="provider-guide.xml.gz", empty=["e.uk"])
+    sync.sync()
+    status = db.get("status")
+    assert status["error"] is None and status["playlist_guide_error"] is None, status
+    assert status["playlist_guide_bytes"] > 0 and db.PLAYLIST_GUIDE.exists()
+    with db.connect() as con:
+        assert dict(con.execute("SELECT id, programmes FROM epg_channels").fetchall()) == {"d.fr": 2, "c.us": 0}
+        assert dict(con.execute("SELECT id, programmes FROM playlist_guide").fetchall()) == {
+            "D.FR": 2, "c.us": 2, "m.uk": 2, "e.uk": 0}
+
+    # an error page from the provider's guide: the sync still succeeds and keeps the last good copy
+    (WWW / "provider-guide.xml.gz").write_bytes(b"<html>502</html>")
+    sync.sync()
+    status = db.get("status")
+    assert status["error"] is None and "playlist guide" in status["playlist_guide_error"], status
+    with db.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM playlist_guide").fetchone()[0] == 4
+
+    # an M3U provider names its guide on its first line
+    db.put("xtream_pass", "")
+    upstream(("m.uk", "Mystery (provider)"), file="provider-guide.xml.gz")
+    db.put("playlist_url", provider(guide=url("provider-guide.xml.gz")))
+    sync.sync()
+    with db.connect() as con:
+        assert [r[0] for r in con.execute("SELECT id FROM playlist_guide")] == ["m.uk"]
+    db.put("xtream_pass", "pa ss")
+
+    # an install from before programme counts: its guide rows count as having programmes until the next sync
+    with db.connect() as con:
+        con.execute("ALTER TABLE epg_channels DROP COLUMN programmes")
+    db.init()
+    with db.connect() as con:
+        assert {r[0] for r in con.execute("SELECT programmes FROM epg_channels")} == {1}
+
+    # each guide id resolves to one guide: premium where it has programmes, then the provider's own
+    upstream(("D.FR", "France 2 (provider)"), ("c.us", "CNN (provider)"), ("m.uk", "Mystery (provider)"),
+             ("e.uk", "Empty (provider)"), file="provider-guide.xml.gz", empty=["e.uk"])
+    ids = ["101", "102", "103", "104"]
+    db.update_channels(ids, {"enabled": True, "tvg": None, "name": None})
+    db.update_channels(["102"], {"tvg": "m.uk"})     # an override the playlist guide answers
+    db.update_channels(["103"], {"tvg": "gone.uk"})  # an override nothing answers: falls back to c.us
+    db.update_channels(["104"], {"tvg": "e.uk"})     # listed, but no programmes anywhere
+    sync.sync()
+    tv, chans, progs = guide()
+    assert sorted(chans) == ["c.us", "d.fr", "m.uk"]
+    assert {i: progs.count(i) for i in chans} == {"c.us": 2, "d.fr": 2, "m.uk": 2}  # never doubled
+    names = {c.get("id"): c.findtext("display-name") for c in tv.iter("channel")}
+    assert names["d.fr"] == "France 2" and names["c.us"] == "CNN (provider)"  # premium first, then playlist
+    tvg = {s.rsplit("/", 1)[1].split(".")[0]: i.split('tvg-id="')[1].split('"')[0] for i, s in playlist() if 'tvg-id="' in i}
+    assert (tvg["101"], tvg["102"], tvg["103"], tvg["104"]) == ("d.fr", "m.uk", "c.us", "e.uk")
+    st = db.get("status")
+    assert (st["guide_channels"], st["premium_channels"], st["playlist_channels"]) == (3, 1, 2)
+    with TestClient(app) as http:  # the editor's Guide ID list: one entry per id, labelled with its guide
+        listed = {e[0]: e for e in http.get("/api/channels", auth=("admin", "pw")).json()["guide"]}
+    assert listed["d.fr"] == ["d.fr", "France 2", "premium", True] and "D.FR" not in listed
+    assert listed["c.us"] == ["c.us", "CNN (provider)", "playlist", True]
+    assert listed["e.uk"] == ["e.uk", "Empty (provider)", "playlist", False]
+
+    # dropping the premium guide address hands every id to the provider's own guide
+    premium = db.get("upstream_url")
+    db.put("upstream_url", "")
+    sync.sync()
+    assert db.get("status")["upstream_bytes"] is None and not db.UPSTREAM.exists()
+    assert "D.FR" in guide()[1] and "d.fr" not in guide()[1]
+    db.put("upstream_url", premium)
+    sync.sync()
+
+    # a big line-up resolves quickly
+    many = [{"id": f"x{i}", "grp": "Many", "url": f"http://x/{i}", "extra": None, "up_name": "",
+             "up_icon": None, "up_lcn": None, "up_tvg": f"m{i}.uk"} for i in range(20000)]
+    db.import_channels(many, playlist=True)
+    started = time.monotonic()
+    db.layout()
+    assert time.monotonic() - started < 5, "resolving guide IDs must not scan the guides once per channel"
+
+
+def test_full_reset():
+    db.put("xtream_url", url(""))
+    db.put("xtream_user", "user")
+    db.put("xtream_pass", "pa ss")
+    db.put("upstream_url", upstream(("d.fr", "France 2"), ("c.us", "CNN")))
+    sync.sync()
+    db.update_channels(["101"], {"name": "Mine", "tvg": "x.fr", "lcn": "7", "icon": "http://i/x.png", "enabled": False})
+    db.rename_group("France", "Français")
+    db.set_order(["104", "103", "102", "101"])
+    db.add_token("Kept viewer")
+    db.set_token_login(next(t["token"] for t in db.tokens() if t["label"] == "Kept viewer"), "viewer", "secret")
+    before, tokens = db.channels(), db.tokens()
+    settings = {k: db.get(k) for k in ("xtream_url", "upstream_url", "schedule", "public_url")}
+
+    # the provider refuses the login: nothing is wiped, and players keep what they had
+    db.put("xtream_pass", "wrong")
+    sync.sync(reset=True)
+    assert "did not accept" in db.get("status")["error"] and db.channels() == before
+    db.put("xtream_pass", "pa ss")
+    # an import that fails after the download: the line-up is cleared and refilled together, or not at all
+    read, xtream.read_channels = xtream.read_channels, lambda *login: [{"id": "999"}]  # a row the import cannot store
+    sync.sync(reset=True)
+    xtream.read_channels = read
+    assert db.get("status")["error"] and db.channels() == before
+
+    sync.sync(reset=True)
+    st = db.get("status")
+    assert st["error"] is None and st["renamed_guide_count"] == 0, st
+    assert [(c["id"], c["grp"], c["enabled"]) for c in db.channels()] == [
+        ("103", "USA", 1), ("101", "France", 1), ("102", "UK", 1), ("104", "", 1)]
+    assert all(c[f] is None for c in db.channels() for f in ("name", "icon", "lcn", "tvg"))
+    assert db.groups() == ["USA", "France", "UK", ""]
+    assert db.tokens() == tokens and {k: db.get(k) for k in settings} == settings
+    assert len(playlist()) == 4 and not db.get("dirty")
+
+    with TestClient(app) as http:
+        auth = ("admin", "pw")
+        sync.state["running"] = "downloading the guide"  # a sync under way
+        assert http.post("/api/reset", auth=auth).status_code == 409
+        sync.state["running"] = None
+        assert http.post("/api/reset", auth=auth).status_code == 202
+        while sync.state["running"]:
+            time.sleep(0.01)
+
+
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 0), partial(Provider, directory=WWW))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -451,4 +592,6 @@ if __name__ == "__main__":
     test_viewer_login()
     test_guide_renames()
     test_version()
+    test_playlist_guide()
+    test_full_reset()
     print("ok")

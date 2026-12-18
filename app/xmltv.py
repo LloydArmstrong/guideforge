@@ -1,5 +1,6 @@
 """Streaming XMLTV parsing: memory use stays flat however large the guide is."""
 import gzip
+from collections import Counter
 from contextlib import contextmanager
 
 from lxml import etree
@@ -37,14 +38,18 @@ def iter_elements(path):
 
 
 def read_channels(path):
-    """Yield {id, name, icon, lcn, xml} for each upstream <channel>."""
+    """[{id, name, icon, lcn, xml, programmes}] for each upstream <channel>, with how many programmes name it."""
+    chans, counts = [], Counter()
     for el in iter_elements(path):
-        if el.tag == "channel" and el.get("id"):
+        if el.tag == "programme":
+            counts[el.get("channel")] += 1
+        elif el.get("id"):
             icon = el.find("icon")
-            yield {
+            chans.append({
                 "id": el.get("id"),
                 "name": el.findtext("display-name") or "",
                 "icon": icon.get("src") if icon is not None else None,
                 "lcn": el.findtext("lcn"),
                 "xml": etree.tostring(el, encoding="unicode", with_tail=False),
-            }
+            })
+    return [{**c, "programmes": counts[c["id"]]} for c in chans]  # programmes may follow their channel anywhere

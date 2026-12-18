@@ -14,6 +14,7 @@ DB = DATA / "guideforge.db"
 UPSTREAM = DATA / "upstream.cache"  # last good guide download, exactly as received
 OUTPUT = DATA / "epg.xml.gz"  # the published guide
 PLAYLIST = DATA / "playlist.m3u"  # the published playlist, minus its #EXTM3U line (serve.py writes that per viewer)
+PLAYLIST_GUIDE = DATA / "playlist-guide.cache"  # last good download of the provider's own guide
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channels (
@@ -30,9 +31,14 @@ CREATE TABLE IF NOT EXISTS channels (
 CREATE INDEX IF NOT EXISTS channels_grp ON channels (grp, enabled);
 -- Players list groups in this order, and channels by position inside each.
 CREATE TABLE IF NOT EXISTS groups (name TEXT PRIMARY KEY, position INTEGER NOT NULL);
--- The upstream guide's channels, replaced on every sync. A channel gets guide data when its tvg id matches one.
-CREATE TABLE IF NOT EXISTS epg_channels (id TEXT PRIMARY KEY, name TEXT, xml TEXT NOT NULL);
+-- The premium guide's channels, replaced on every sync, with how many programmes each has.
+CREATE TABLE IF NOT EXISTS epg_channels (id TEXT PRIMARY KEY, name TEXT, xml TEXT NOT NULL,
+                                         programmes INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS epg_channels_lower ON epg_channels (lower(id));
+-- The provider's own guide, the same way. It answers for every id the premium guide has no programmes for.
+CREATE TABLE IF NOT EXISTS playlist_guide (id TEXT PRIMARY KEY, name TEXT, xml TEXT NOT NULL,
+                                           programmes INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX IF NOT EXISTS playlist_guide_lower ON playlist_guide (lower(id));
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- A viewer's own provider login, swapped into their playlist; NULL means the operator's.
 CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY, label TEXT NOT NULL, created TEXT NOT NULL,
@@ -95,6 +101,9 @@ def init():
         con.executescript(SCHEMA)
         if not any(column[1] == "xtream_user" for column in con.execute("PRAGMA table_info(tokens)")):
             con.executescript("ALTER TABLE tokens ADD COLUMN xtream_user TEXT; ALTER TABLE tokens ADD COLUMN xtream_pass TEXT;")
+        if not any(column[1] == "programmes" for column in con.execute("PRAGMA table_info(epg_channels)")):
+            # rows from before programme counts count as having programmes until the next sync replaces them
+            con.execute("ALTER TABLE epg_channels ADD COLUMN programmes INTEGER NOT NULL DEFAULT 1")
         _ensure_groups(con, [r[0] for r in con.execute("SELECT grp FROM channels ORDER BY position")])
     if fresh:  # feeds are key-protected out of the box, so ship one working key
         add_token("default")
@@ -119,13 +128,18 @@ def put(key, value):
 
 # --- channels -------------------------------------------------------------
 
-def import_channels(rows, playlist):
+def import_channels(rows, playlist, reset=False):
     """Refresh upstream data for known channels; add unseen ones to the end of their group, new groups last.
 
     A new channel starts disabled only if its whole group is currently disabled,
     so switching a group off keeps hiding channels that show up in it later.
+    reset forgets every channel and group first, with every edit made to them, as if GuideForge had
+    never synced. It happens in the same transaction, so a failed import leaves the line-up as it was.
     """
     with connect() as con:
+        if reset:
+            con.execute("DELETE FROM channels")
+            con.execute("DELETE FROM groups")
         # Rows belong to one mode: streams from a playlist, or guide-only channels. Drop the other kind.
         con.execute("DELETE FROM channels WHERE (url IS NULL) = ?", (playlist,))
         con.execute("UPDATE channels SET present = 0")
@@ -145,24 +159,49 @@ def channels():
         return [dict(r) for r in rows]
 
 
-def layout():
-    """The channels to publish, in player order, each with its matching guide channel if there is one.
+def _guides(where=""):
+    """Both guides as one list. Each half applies `where` itself, so each can use its own index."""
+    return " UNION ALL ".join(f"SELECT '{src}' AS src, id, name, xml, programmes FROM {table} {where}"
+                              for src, table in (("premium", "epg_channels"), ("playlist", "playlist_guide")))
 
-    Providers and guides disagree about letter case ("Sport1.de" against "sport1.de"), so a guide
-    channel matches whatever its case, an exact match winning. `tvg` comes back spelled the
-    guide's way, so the published playlist and guide agree for any player.
+
+# Which guide answers for an id: one with programmes first, the premium guide before the provider's own.
+_RANK = "programmes = 0, src = 'playlist'"
+
+
+def _resolve(con, wanted):
+    """The guide channel that answers for `wanted`, or None when no guide has programmes for it.
+
+    Providers and guides disagree about letter case ("Sport1.de" against "sport1.de"), so an id
+    matches whatever its case, an exact match winning.
+    """
+    if not wanted:
+        return None
+    hit = con.execute(f"SELECT * FROM ({_guides('WHERE lower(id) = lower(:wanted)')}) ORDER BY {_RANK}, id != :wanted"
+                      " LIMIT 1", {"wanted": wanted}).fetchone()
+    return hit if hit and hit["programmes"] else None
+
+
+def layout():
+    """The channels to publish, in player order, each with the guide channel that answers for it, if any.
+
+    A channel is looked up by its guide id, then by the id its provider gives it. `tvg` comes back
+    spelled the guide's way, so the published playlist and guide agree for any player, and `src`
+    says which guide it comes from.
     """
     with connect() as con:
-        rows = con.execute(
-            "SELECT c.grp, c.url, c.extra, c.name, c.icon, c.lcn, e.xml,"
-            " COALESCE(e.id, c.tvg, c.up_tvg, '') AS tvg, COALESCE(c.name, c.up_name, '') AS shown_name,"
+        rows = [dict(r) for r in con.execute(
+            "SELECT c.grp, c.url, c.extra, c.name, c.icon, c.lcn, c.tvg, c.up_tvg,"
+            " COALESCE(c.name, c.up_name, '') AS shown_name,"
             " COALESCE(c.icon, c.up_icon, '') AS shown_icon, COALESCE(c.lcn, c.up_lcn, '') AS shown_lcn"
-            " FROM channels c LEFT JOIN epg_channels e ON e.id = COALESCE("
-            "   (SELECT id FROM epg_channels WHERE id = COALESCE(c.tvg, c.up_tvg)),"
-            "   (SELECT id FROM epg_channels WHERE lower(id) = lower(COALESCE(c.tvg, c.up_tvg)) LIMIT 1))"
-            f" {_GROUPS} WHERE c.enabled AND c.present {_PLAYER_ORDER}"
-        )
-        return [dict(r) for r in rows]
+            f" FROM channels c {_GROUPS} WHERE c.enabled AND c.present {_PLAYER_ORDER}"
+        )]
+        for row in rows:
+            tvg, up = row.pop("tvg"), row.pop("up_tvg")
+            hit = _resolve(con, tvg or up) or (_resolve(con, up) if tvg and tvg != up else None)
+            row["xml"], row["src"] = (hit["xml"], hit["src"]) if hit else (None, None)
+            row["tvg"] = hit["id"] if hit else tvg or up or ""
+        return rows
 
 
 def update_channels(ids, fields):
@@ -267,7 +306,7 @@ def set_epg_channels(chans):
         old = con.execute("SELECT id, name FROM epg_channels").fetchall()
         moves = renamed(old, [(c["id"], c["name"]) for c in chans])
         con.execute("DELETE FROM epg_channels")
-        con.executemany("INSERT OR REPLACE INTO epg_channels VALUES (:id, :name, :xml)", chans)
+        con.executemany("INSERT OR REPLACE INTO epg_channels VALUES (:id, :name, :xml, :programmes)", chans)
         by_lower = {was.lower(): was for was in moves}  # channels may spell an id in any case
         hits = [(cid, by_lower[tvg.lower()]) for cid, tvg in con.execute(
             "SELECT id, COALESCE(tvg, up_tvg) FROM channels WHERE url IS NOT NULL AND COALESCE(tvg, up_tvg) IS NOT NULL")
@@ -276,10 +315,24 @@ def set_epg_channels(chans):
         return {was: moves[was] for _, was in hits}
 
 
-def epg_channels():
-    """(id, display name) of every channel the upstream guide has data for."""
+def set_playlist_guide(chans):
+    """Replace the provider's own guide channels. Renames are not followed: its ids arrive with the channel list."""
     with connect() as con:
-        return [tuple(r) for r in con.execute("SELECT id, name FROM epg_channels ORDER BY id")]
+        con.execute("DELETE FROM playlist_guide")
+        con.executemany("INSERT OR REPLACE INTO playlist_guide VALUES (:id, :name, :xml, :programmes)", chans)
+
+
+def guide_ids():
+    """[id, name, guide, has programmes] for every id either guide lists, once per id whatever its case.
+
+    Each id is labelled with the guide that answers for it, as layout() resolves it.
+    """
+    with connect() as con:
+        rows = con.execute(
+            "SELECT id, name, src, programmes > 0 FROM (SELECT *, row_number() OVER"
+            f" (PARTITION BY lower(id) ORDER BY {_RANK}, id) AS n FROM ({_guides()})) WHERE n = 1 ORDER BY id"
+        )
+        return [[i, name, src, bool(has)] for i, name, src, has in rows]
 
 
 # --- access tokens --------------------------------------------------------

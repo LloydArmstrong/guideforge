@@ -72,15 +72,19 @@ def sources():
     return (login if all(login) else None), db.get("playlist_url"), db.get("upstream_url")
 
 
-def _refresh(login, playlist_url, guide_url):
-    """Download the configured sources and bring the channel list up to date."""
+def _refresh(login, playlist_url, guide_url, reset=False):
+    """Download the configured sources and bring the channel list up to date.
+
+    reset starts the line-up over from the provider, only once the channel list is in hand:
+    a download that fails leaves the operator's line-up as it was.
+    """
     guide = []
     if guide_url:
         _step("downloading the guide")
         tmp = db.UPSTREAM.with_suffix(".part")
         size = ingest.fetch(guide_url, tmp, _progress)
         _step("reading the guide")
-        guide = list(xmltv.read_channels(tmp))
+        guide = xmltv.read_channels(tmp)
         if not guide:  # an error page or empty file must not replace a good cache
             raise ValueError("the guide address returned no <channel> elements, is it XMLTV?")
         tmp.replace(db.UPSTREAM)
@@ -89,26 +93,60 @@ def _refresh(login, playlist_url, guide_url):
             log.info("guide channel %s is now %s; its channels follow it", was, now)
         # the editor polls the status every second: name a few moves, count them all
         _status(upstream_bytes=size, renamed_guide_ids=followed[:20], renamed_guide_count=len(followed))
+    else:  # no premium guide any more: its last download must not keep outranking the provider's own
+        db.set_epg_channels([])
+        db.UPSTREAM.unlink(missing_ok=True)
+        _status(upstream_bytes=None)
+    playlist_guide = None
     if login:
         _step("reading your channels from the provider")
         entries = list(xtream.read_channels(*login))
         if not entries:
             raise ValueError("the provider lists no live channels for this login")
-        db.import_channels(entries, playlist=True)
+        playlist_guide = xtream.guide_url(*login)
     elif playlist_url:
         _step("downloading the playlist from your provider")
         tmp = db.PLAYLIST.with_suffix(".download")
         try:
             ingest.fetch(playlist_url, tmp, _progress)
             entries = list(m3u.read_entries(tmp))
+            playlist_guide = m3u.guide_url(tmp)
         finally:
             tmp.unlink(missing_ok=True)  # it holds the provider login; the database keeps what is needed
         if not entries:
             raise ValueError("the playlist address returned no channels, is it an M3U playlist?")
-        db.import_channels(entries, playlist=True)
     else:
-        db.import_channels([_guide_row(c) for c in guide], playlist=False)
+        entries = [_guide_row(c) for c in guide]
+    db.import_channels(entries, playlist=bool(login or playlist_url), reset=reset)
+    if reset:
+        _status(renamed_guide_ids=[], renamed_guide_count=0)  # any it followed were on channels now dropped
+    _refresh_playlist_guide(playlist_guide)
     _status(last_sync=db.now())
+
+
+def _refresh_playlist_guide(url):
+    """Fetch the provider's own guide. A failure keeps the last good copy and never stops the sync."""
+    if not url:
+        db.set_playlist_guide([])
+        db.PLAYLIST_GUIDE.unlink(missing_ok=True)
+        _status(playlist_guide_bytes=None, playlist_guide_error=None)
+        return
+    tmp = db.PLAYLIST_GUIDE.with_suffix(".part")
+    try:
+        _step("downloading the playlist guide")
+        size = ingest.fetch(url, tmp, _progress)
+        _step("reading the playlist guide")
+        chans = xmltv.read_channels(tmp)
+        if not chans:
+            raise ValueError("the playlist guide returned no <channel> elements")
+        tmp.replace(db.PLAYLIST_GUIDE)
+        db.set_playlist_guide(chans)
+        _status(playlist_guide_bytes=size, playlist_guide_error=None)
+    except Exception as e:  # its address holds the login, so it is never logged
+        log.warning("playlist guide not refreshed, keeping the last copy: %s", e)
+        _status(playlist_guide_error=f"playlist guide: {e}")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _build():
@@ -120,8 +158,10 @@ def _build():
         if row["xml"] and row["tvg"] not in guide:
             guide[row["tvg"]] = {**row, "id": row["tvg"]}
     programmes = 0
-    if db.UPSTREAM.exists():
-        programmes = transform.build(db.UPSTREAM, db.OUTPUT, list(guide.values()))["programmes"]
+    sources = {"premium": db.UPSTREAM, "playlist": db.PLAYLIST_GUIDE}
+    if any(path.exists() for path in sources.values()):
+        programmes = transform.build(sources, db.OUTPUT, list(guide.values()))["programmes"]
+    premium = sum(row["src"] == "premium" for row in guide.values())
     streams = [row for row in rows if row["url"]]
     if streams:
         transform.build_playlist(db.PLAYLIST, streams)
@@ -132,9 +172,12 @@ def _build():
         output_bytes=db.OUTPUT.stat().st_size if db.OUTPUT.exists() else None,
         channels=len(rows),
         guide_channels=len(guide),
+        premium_channels=premium,
+        playlist_channels=len(guide) - premium,
         programmes=programmes,
     )
-    log.info("published %d channels, %d with guide data, %d programmes", len(rows), len(guide), programmes)
+    log.info("published %d channels, %d with guide data (%d premium, %d playlist), %d programmes",
+             len(rows), len(guide), premium, len(guide) - premium, programmes)
     if publish.enabled() and db.OUTPUT.exists():
         _step("uploading the guide to R2")
         try:
@@ -143,14 +186,14 @@ def _build():
             raise RuntimeError(f"R2 upload failed: {e}") from e
 
 
-def sync():
-    """Fetch upstream, pick up new channels, and publish the playlist and guide."""
+def sync(reset=False):
+    """Fetch upstream, pick up new channels, and publish the playlist and guide. reset: see _refresh."""
     with _job("sync"):
         configured = sources()
         if not any(configured):
             return
         try:
-            _refresh(*configured)
+            _refresh(*configured, reset=reset)
         except Exception:
             if db.get("dirty"):  # a failed download must not hold the operator's edits back
                 doing = state["running"]
@@ -160,10 +203,15 @@ def sync():
         _build()
 
 
-def sync_now():
+def sync_now(reset=False):
     # Said before the thread starts, so the editor's very next look already finds a sync under way.
     state["running"] = state["running"] or "starting the sync"
-    threading.Thread(target=sync, daemon=True).start()
+    threading.Thread(target=sync, args=(reset,), daemon=True).start()
+
+
+def reset_now():
+    """Start the line-up over from the provider, in the background."""
+    sync_now(reset=True)
 
 
 def trigger(spec):

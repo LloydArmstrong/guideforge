@@ -23,6 +23,11 @@ def call(server, username, password, **params):
         return json.load(response)
 
 
+def guide_url(server, username, password):
+    """The provider's own XMLTV guide for this login."""
+    return f"{server}/xmltv.php?username={quote(username, safe='')}&password={quote(password, safe='')}"
+
+
 def read_channels(server, username, password):
     """Yield one channel row per live stream, in the provider's own group and channel order.
 
