@@ -154,12 +154,12 @@ def channels():
         return [dict(r) for r in rows]
 
 
-# Both guides as one list. Each half filters on lower(id) itself, so each uses its own index.
-_GUIDES = """
-SELECT 'premium' AS src, id, name, xml, programmes FROM epg_channels WHERE lower(id) = lower(:wanted)
-UNION ALL
-SELECT 'playlist', id, name, xml, programmes FROM playlist_guide WHERE lower(id) = lower(:wanted)
-"""
+def _guides(where=""):
+    """Both guides as one list. Each half applies `where` itself, so each can use its own index."""
+    return " UNION ALL ".join(f"SELECT '{src}' AS src, id, name, xml, programmes FROM {table} {where}"
+                              for src, table in (("premium", "epg_channels"), ("playlist", "playlist_guide")))
+
+
 # Which guide answers for an id: one with programmes first, the premium guide before the provider's own.
 _RANK = "programmes = 0, src = 'playlist'"
 
@@ -172,7 +172,8 @@ def _resolve(con, wanted):
     """
     if not wanted:
         return None
-    hit = con.execute(f"SELECT * FROM ({_GUIDES}) ORDER BY {_RANK}, id != :wanted LIMIT 1", {"wanted": wanted}).fetchone()
+    hit = con.execute(f"SELECT * FROM ({_guides('WHERE lower(id) = lower(:wanted)')}) ORDER BY {_RANK}, id != :wanted"
+                      " LIMIT 1", {"wanted": wanted}).fetchone()
     return hit if hit and hit["programmes"] else None
 
 
@@ -316,10 +317,17 @@ def set_playlist_guide(chans):
         con.executemany("INSERT OR REPLACE INTO playlist_guide VALUES (:id, :name, :xml, :programmes)", chans)
 
 
-def epg_channels():
-    """(id, display name) of every channel the upstream guide has data for."""
+def guide_ids():
+    """[id, name, guide, has programmes] for every id either guide lists, once per id whatever its case.
+
+    Each id is labelled with the guide that answers for it, as layout() resolves it.
+    """
     with connect() as con:
-        return [tuple(r) for r in con.execute("SELECT id, name FROM epg_channels ORDER BY id")]
+        rows = con.execute(
+            "SELECT id, name, src, programmes > 0 FROM (SELECT *, row_number() OVER"
+            f" (PARTITION BY lower(id) ORDER BY {_RANK}, id) AS n FROM ({_guides()})) WHERE n = 1 ORDER BY id"
+        )
+        return [[i, name, src, bool(has)] for i, name, src, has in rows]
 
 
 # --- access tokens --------------------------------------------------------

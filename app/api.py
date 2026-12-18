@@ -117,7 +117,7 @@ def sync_now():
 
 @router.get("/channels")
 def channels():
-    return {"groups": db.groups(), "channels": db.channels(), "guide": db.epg_channels()}
+    return {"groups": db.groups(), "channels": db.channels(), "guide": db.guide_ids()}
 
 
 @router.patch("/channels")

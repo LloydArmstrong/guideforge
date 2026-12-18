@@ -306,7 +306,7 @@ def test_serving():
         assert listing["groups"] == ["Kids", "Favourites", "UK", "France", ""]  # "": the ungrouped stream's group, kept because in use
         assert [(c["id"], c["grp"], c["name"]) for c in listing["channels"]][:2] == [
             ("102", "Favourites", "Mystery"), ("103", "Favourites", "CNN")]  # the editor then saves where it was dropped
-        assert ["zz.uk", "ZZ.UK"] in listing["guide"]
+        assert ["zz.uk", "ZZ.UK", "premium", True] in listing["guide"]  # each id labelled with its guide
         sync.sync()
         assert not http.get("/api/state", auth=auth).json()["dirty"] and ",Mystery\n" in db.PLAYLIST.read_text()
 
@@ -512,6 +512,11 @@ def test_playlist_guide():
     assert (tvg["101"], tvg["102"], tvg["103"], tvg["104"]) == ("d.fr", "m.uk", "c.us", "e.uk")
     st = db.get("status")
     assert (st["guide_channels"], st["premium_channels"], st["playlist_channels"]) == (3, 1, 2)
+    with TestClient(app) as http:  # the editor's Guide ID list: one entry per id, labelled with its guide
+        listed = {e[0]: e for e in http.get("/api/channels", auth=("admin", "pw")).json()["guide"]}
+    assert listed["d.fr"] == ["d.fr", "France 2", "premium", True] and "D.FR" not in listed
+    assert listed["c.us"] == ["c.us", "CNN (provider)", "playlist", True]
+    assert listed["e.uk"] == ["e.uk", "Empty (provider)", "playlist", False]
 
     # a big line-up resolves quickly
     many = [{"id": f"x{i}", "grp": "Many", "url": f"http://x/{i}", "extra": None, "up_name": "",

@@ -119,6 +119,7 @@ def _refresh_playlist_guide(url):
     if not url:
         db.set_playlist_guide([])
         db.PLAYLIST_GUIDE.unlink(missing_ok=True)
+        _status(playlist_guide_bytes=None, playlist_guide_error=None)
         return
     tmp = db.PLAYLIST_GUIDE.with_suffix(".part")
     try:

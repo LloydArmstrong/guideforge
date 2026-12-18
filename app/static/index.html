@@ -392,7 +392,7 @@ let groupOrder = [];          // every group, in the order players show them
 const members = new Map();    // group name -> its channels, in player order
 let current = null;           // the group being read
 let total = 0;                // channels in the whole line-up
-let guideIds = new Set();     // channel ids the upstream guide has programmes for
+let guideIndex = new Map();   // lower-case guide id -> {id, src, has}: the guide that answers for it, and whether it has programmes
 let playlist = false;         // the line-up is playlist streams, not a guide on its own
 let wasRunning = null, lastBuilt, editionKey, viewersKey = "", settingsLoaded = false, loaded = false, pollTimer, lastState;
 
@@ -414,6 +414,10 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const num = n => Number(n).toLocaleString();
 const mb = n => (n / 1048576).toFixed(n < 1048576 ? 2 : 1) + " MB";
 const sentence = s => s.charAt(0).toUpperCase() + s.slice(1).replace(/[.?!]$/, "");
+const GUIDE = {premium: "Premium", playlist: "Playlist"};
+const guideLabel = (name, src, has) => `${name ? `${name} · ` : ""}${GUIDE[src]}${has ? "" : ", no programmes"}`;
+// how many channels each guide fed, for a status from before there were two guides: nothing
+const guideSplit = st => st.premium_channels == null ? "" : ` (${num(st.premium_channels)} premium, ${num(st.playlist_channels)} playlist)`;
 // The megabytes of a download in hand. They tick inside the edition line but are kept from screen readers,
 // which would otherwise read the whole sentence out again at every tick.
 const figures = el("span");
@@ -486,9 +490,11 @@ async function refresh() {
   $("#lastSync").textContent = when(st.last_sync);
   $("#nextSync").textContent = when(s.next_sync);
   $("#built").textContent = when(st.built_at) + (s.dirty ? ", with changes waiting" : "");
-  $("#size").textContent = st.output_bytes == null ? "no guide published" : `${mb(st.output_bytes)} gzipped, from ${mb(st.upstream_bytes)} upstream`;
-  $("#contents").textContent = st.channels == null ? "not yet" : `${num(st.channels)} channels, ${num(st.guide_channels)} with guide data, ${num(st.programmes)} programmes`;
-  $("#lastError").textContent = st.error ? sentence(st.error) : "none";
+  const from = [st.upstream_bytes != null && `${mb(st.upstream_bytes)} premium`, st.playlist_guide_bytes != null && `${mb(st.playlist_guide_bytes)} playlist`].filter(Boolean).join(" + ");
+  $("#size").textContent = st.output_bytes == null ? "no guide published" : `${mb(st.output_bytes)} gzipped` + (from ? `, from ${from}` : "");
+  $("#contents").textContent = st.channels == null ? "not yet" : `${num(st.channels)} channels, ${num(st.guide_channels)} with guide data${guideSplit(st)}, ${num(st.programmes)} programmes`;
+  // a playlist guide that failed to download is a warning: the sync went on with the last copy
+  $("#lastError").textContent = st.error ? sentence(st.error) : st.playlist_guide_error ? `${sentence(st.playlist_guide_error)}. Using the last copy.` : "none";
   $("#lastError").classList.toggle("stop", !!st.error);
   $("#version").textContent = s.version;  // the commit the running copy was built from
 
@@ -571,8 +577,9 @@ function syncSteps(set, r2) {
   return [
     ...(set.upstream_url ? ["downloading the guide", "reading the guide"] : []),
     ...(login ? ["reading your channels from the provider"] : set.playlist_url ? ["downloading the playlist from your provider"] : []),
+    ...(login || set.playlist_url ? ["downloading the playlist guide", "reading the playlist guide"] : []),
     "publishing the new edition",
-    ...(r2 && set.upstream_url ? ["uploading the guide to R2"] : []),
+    ...(r2 && (set.upstream_url || login || set.playlist_url) ? ["uploading the guide to R2"] : []),
   ];
 }
 
@@ -607,7 +614,7 @@ function renderSync(s) {
   else if (phase === "done") {
     // guide channels the supplier renamed, which their channels followed: all counted, the first few named
     const moved = st.renamed_guide_ids ?? [], count = st.renamed_guide_count ?? moved.length, more = count - moved.length;
-    $("#syncSub").replaceChildren([when(st.built_at), `${num(st.channels)} channels`, `${num(st.guide_channels)} with guide data`,
+    $("#syncSub").replaceChildren([when(st.built_at), `${num(st.channels)} channels`, `${num(st.guide_channels)} with guide data${guideSplit(st)}`,
       `${num(st.programmes)} programmes`, st.output_bytes == null ? null : mb(st.output_bytes)].filter(Boolean).join(" · "),
       ...(count ? [el("br"), `Followed ${count === 1 ? "a renamed guide ID" : `${num(count)} renamed guide IDs`}: `
         + moved.map(([was, now]) => `${was} → ${now}`).join(", ") + (more ? ` and ${num(more)} more.` : ".")] : []));
@@ -670,7 +677,10 @@ function paint(li) {
     input.classList.toggle("edited", c[f] != null);
     input.title = c[f] != null ? `Upstream: ${up || "nothing"}. Clear this field to go back to it.` : "";
   }
-  li.classList.toggle("noguide", playlist && guideIds.size > 0 && !guideIds.has((c.tvg ?? c.up_tvg ?? "").toLowerCase()));
+  // the guide id first, then the provider's own, as the server resolves them
+  const use = [c.tvg ?? c.up_tvg, c.up_tvg].map(id => guideIndex.get((id ?? "").toLowerCase())).find(hit => hit?.has);
+  li.classList.toggle("noguide", playlist && guideIndex.size > 0 && !use);
+  if (use) li.fields.tvg.title = [li.fields.tvg.title, `Guide data: ${GUIDE[use.src]}, under ${use.id}`].filter(Boolean).join("\n");
   const src = c.icon || c.up_icon || "";
   if ((li.logo.firstChild?.getAttribute("src") ?? "") !== src)  // a logo that fails to load removes itself
     li.logo.replaceChildren(...(src ? [el("img", {alt: "", loading: "lazy", referrerPolicy: "no-referrer", src, onerror() { this.remove(); }})] : []));
@@ -707,9 +717,9 @@ async function loadChannels() {
     c.saved = c.grp;  // the group the server has for it
   }
   total = data.channels.length;
-  guideIds = new Set(data.guide.map(([id]) => id.toLowerCase()));  // players and GuideForge match ids whatever their case
+  guideIndex = new Map(data.guide.map(([id, , src, has]) => [id.toLowerCase(), {id, src, has}]));  // players and GuideForge match ids whatever their case
   playlist = data.channels.some(c => c.stream);
-  $("#guideIds").replaceChildren(...(playlist ? data.guide.map(([id, name]) => el("option", {value: id, label: name ?? ""})) : []));
+  $("#guideIds").replaceChildren(...(playlist ? data.guide.map(([id, name, src, has]) => el("option", {value: id, label: guideLabel(name, src, has)})) : []));
   if (!members.has(current)) current = groupOrder.find(name => members.get(name).length) ?? groupOrder[0] ?? null;
   loaded = true;
   renderGroups();
