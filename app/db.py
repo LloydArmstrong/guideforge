@@ -128,13 +128,18 @@ def put(key, value):
 
 # --- channels -------------------------------------------------------------
 
-def import_channels(rows, playlist):
+def import_channels(rows, playlist, reset=False):
     """Refresh upstream data for known channels; add unseen ones to the end of their group, new groups last.
 
     A new channel starts disabled only if its whole group is currently disabled,
     so switching a group off keeps hiding channels that show up in it later.
+    reset forgets every channel and group first, with every edit made to them, as if GuideForge had
+    never synced. It happens in the same transaction, so a failed import leaves the line-up as it was.
     """
     with connect() as con:
+        if reset:
+            con.execute("DELETE FROM channels")
+            con.execute("DELETE FROM groups")
         # Rows belong to one mode: streams from a playlist, or guide-only channels. Drop the other kind.
         con.execute("DELETE FROM channels WHERE (url IS NULL) = ?", (playlist,))
         con.execute("UPDATE channels SET present = 0")
@@ -197,13 +202,6 @@ def layout():
             row["xml"], row["src"] = (hit["xml"], hit["src"]) if hit else (None, None)
             row["tvg"] = hit["id"] if hit else tvg or up or ""
         return rows
-
-
-def clear_lineup():
-    """Forget every channel and group, with every edit made to them, as if GuideForge had never synced."""
-    with connect() as con:
-        con.execute("DELETE FROM channels")
-        con.execute("DELETE FROM groups")
 
 
 def update_channels(ids, fields):

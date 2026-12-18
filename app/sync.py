@@ -93,6 +93,10 @@ def _refresh(login, playlist_url, guide_url, reset=False):
             log.info("guide channel %s is now %s; its channels follow it", was, now)
         # the editor polls the status every second: name a few moves, count them all
         _status(upstream_bytes=size, renamed_guide_ids=followed[:20], renamed_guide_count=len(followed))
+    else:  # no premium guide any more: its last download must not keep outranking the provider's own
+        db.set_epg_channels([])
+        db.UPSTREAM.unlink(missing_ok=True)
+        _status(upstream_bytes=None)
     playlist_guide = None
     if login:
         _step("reading your channels from the provider")
@@ -113,10 +117,9 @@ def _refresh(login, playlist_url, guide_url, reset=False):
             raise ValueError("the playlist address returned no channels, is it an M3U playlist?")
     else:
         entries = [_guide_row(c) for c in guide]
+    db.import_channels(entries, playlist=bool(login or playlist_url), reset=reset)
     if reset:
-        db.clear_lineup()
         _status(renamed_guide_ids=[], renamed_guide_count=0)  # any it followed were on channels now dropped
-    db.import_channels(entries, playlist=bool(login or playlist_url))
     _refresh_playlist_guide(playlist_guide)
     _status(last_sync=db.now())
 

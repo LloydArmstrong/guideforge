@@ -451,6 +451,7 @@ def test_playlist_guide():
     header = WWW / "header.m3u"
     for first, found in [('#EXTM3U url-tvg="http://a/e.xml.gz,http://b/x.xml"', "http://a/e.xml.gz"),
                          ('#EXTM3U x-tvg-url="https://c/g.xml"', "https://c/g.xml"),
+                         ('#EXTM3U tvg-url="http://d/t.xml"', "http://d/t.xml"),
                          ('#EXTM3U url-tvg="ftp://no"', None), ("#EXTM3U", None)]:
         header.write_text(first + "\n#EXTINF:-1,A\nhttp://h/1.ts\n")
         assert m3u.guide_url(header) == found
@@ -518,6 +519,15 @@ def test_playlist_guide():
     assert listed["c.us"] == ["c.us", "CNN (provider)", "playlist", True]
     assert listed["e.uk"] == ["e.uk", "Empty (provider)", "playlist", False]
 
+    # dropping the premium guide address hands every id to the provider's own guide
+    premium = db.get("upstream_url")
+    db.put("upstream_url", "")
+    sync.sync()
+    assert db.get("status")["upstream_bytes"] is None and not db.UPSTREAM.exists()
+    assert "D.FR" in guide()[1] and "d.fr" not in guide()[1]
+    db.put("upstream_url", premium)
+    sync.sync()
+
     # a big line-up resolves quickly
     many = [{"id": f"x{i}", "grp": "Many", "url": f"http://x/{i}", "extra": None, "up_name": "",
              "up_icon": None, "up_lcn": None, "up_tvg": f"m{i}.uk"} for i in range(20000)]
@@ -546,6 +556,11 @@ def test_full_reset():
     sync.sync(reset=True)
     assert "did not accept" in db.get("status")["error"] and db.channels() == before
     db.put("xtream_pass", "pa ss")
+    # an import that fails after the download: the line-up is cleared and refilled together, or not at all
+    read, xtream.read_channels = xtream.read_channels, lambda *login: [{"id": "999"}]  # a row the import cannot store
+    sync.sync(reset=True)
+    xtream.read_channels = read
+    assert db.get("status")["error"] and db.channels() == before
 
     sync.sync(reset=True)
     st = db.get("status")
